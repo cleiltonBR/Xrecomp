@@ -31,6 +31,12 @@ void mcpx_apu_mmio_write(MCPXAPUState *d, uint64_t addr, uint64_t val, unsigned 
  * set, non-empty and not starting with '0'. */
 int apu_env_on(const char *name);
 
+/* Diag v7: total loop-wrap completion notifiers posted (apu_vp.c), for the
+ * fps heartbeat. 0 with a looping voice running means the wrap path or the
+ * RECOMP_APU_LOOP_NOTIFY switch never fired; >0 with the title still
+ * polling GetStatus means the guest lib did not consume the completion. */
+unsigned long long mcpx_apu_loop_notify_count(void);
+
 /* Play a 440Hz test tone through the APU pipeline to verify audio output.
  * Directly programs a voice without going through DirectSound. */
 void mcpx_apu_play_test_tone(MCPXAPUState *d);

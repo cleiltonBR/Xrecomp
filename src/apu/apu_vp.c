@@ -113,19 +113,34 @@ static void set_notify_status(MCPXAPUState *d, uint32_t v, int notifier,
  * only clears its PLAYING word (voice+0x12) from its ISR, reacting to
  * this notifier. Post the same DONE notifier voice_off posts at every
  * completed loop wrap, so the ISR runs and can retire the buffer.
- * RECOMP_APU_LOOP_NOTIFY gates it; the diag shell turns it on.
- * Logging is per voice at powers of two wraps: a 31-sample loop wraps
- * ~1500x/s and must not flood the log it is meant to explain. */
+ * RECOMP_APU_LOOP_NOTIFY gates it; diag v7 makes it default ON in the
+ * native code (only an explicit =0 turns it off), so it never depends on
+ * the shell's setenv reaching this process. The v6 bundle could not prove
+ * the switch state: its README did not list it and the log tail was
+ * flooded. Logging is per voice at powers of two wraps (the first wrap
+ * always logs): a 31-sample loop wraps ~1500x/s and must not flood the
+ * log it is meant to explain; the fps heartbeat carries the total. */
 static int s_loop_notify = -1;
 static uint32_t s_loop_wraps[MCPX_HW_MAX_VOICES];
+static volatile unsigned long long s_loop_notify_total;
+
+unsigned long long mcpx_apu_loop_notify_count(void)
+{
+    return s_loop_notify_total;
+}
 
 static void voice_loop_wrap_notify(MCPXAPUState *d, uint32_t v)
 {
-    if (s_loop_notify < 0)
-        s_loop_notify = apu_env_on("RECOMP_APU_LOOP_NOTIFY");
+    if (s_loop_notify < 0) {
+        const char *e = getenv("RECOMP_APU_LOOP_NOTIFY");
+        s_loop_notify = !(e && *e == '0');
+        VOICE_WATCH("loop-notify switch=%d (RECOMP_APU_LOOP_NOTIFY=%s, default on)",
+                    s_loop_notify, e ? e : "(unset)");
+    }
     if (!s_loop_notify)
         return;
     uint32_t wraps = ++s_loop_wraps[v];
+    s_loop_notify_total++;
     hwaddr off = set_notify_status_ex(d, v, MCPX_HW_NOTIFIER_SSLA_DONE,
                                       NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS,
                                       false);

@@ -8575,10 +8575,20 @@ void nv2a_pb_exec_report(void)
         static uint32_t last_flips;
         static unsigned long last_ms;
         unsigned long now = report_now_ms();
-        if (last_ms && now > last_ms)
-            fprintf(stderr, "[GPU] %.2f fps (%u flips)%c",
+        if (last_ms && now > last_ms) {
+            /* Diag v7: loop_notify total on every heartbeat, so even a
+             * short log tail decides whether the APU loop-wrap notifier
+             * fired (0 = never; >0 + black screen = guest lib did not
+             * consume the completion). Weak: executor tests link this
+             * file without the APU. */
+            extern unsigned long long mcpx_apu_loop_notify_count(void)
+                __attribute__((weak));
+            fprintf(stderr, "[GPU] %.2f fps (%u flips) loop_notify=%llu%c",
                     (s_gpu.flips - last_flips) * 1000.0 / (now - last_ms),
-                    s_gpu.flips, 10);
+                    s_gpu.flips,
+                    mcpx_apu_loop_notify_count
+                        ? mcpx_apu_loop_notify_count() : 0ull, 10);
+        }
         last_flips = s_gpu.flips;
         last_ms = now;
         if (s_render_frames) {

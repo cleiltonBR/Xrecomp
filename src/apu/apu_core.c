@@ -426,9 +426,14 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
 {
     MCPXAPUState *d = (MCPXAPUState *)opaque;
 
-    if (apu_mmio_trace())
-        fprintf(stderr, "[APU] write [0x%05llX] size=%u <- 0x%08llX\n",
-                (unsigned long long)addr, size, (unsigned long long)val);
+    /* Diag v7: no per-write trace line either. The v6 mission bundle's
+     * 100k-line tail was 99,692 "[APU] write" lines (the guest ISR acking
+     * ISTS/FENADDR at loop-wrap rate) covering ~17 s and hiding every
+     * [VOICE] loop-wrap line. Writes are counted, not logged. */
+    if (apu_mmio_trace()) {
+        static volatile unsigned long long s_mmio_writes;
+        s_mmio_writes++;
+    }
     (void)size;
 
     switch (addr) {
