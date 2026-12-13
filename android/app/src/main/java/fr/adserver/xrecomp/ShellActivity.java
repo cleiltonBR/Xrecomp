@@ -147,7 +147,7 @@ public class ShellActivity extends SDLActivity {
                 Os.setenv("RECOMP_APU_TRACE", "1", true);
             String guestCpusWas = Os.getenv("RECOMP_GUEST_CPUS");
             Os.setenv("RECOMP_GUEST_CPUS", "all", true);
-            Log.i(LauncherActivity.TAG, "shell: diag build v4: guest CPUs=multi (RECOMP_GUEST_CPUS=all, was "
+            Log.i(LauncherActivity.TAG, "shell: diag build v5: guest CPUs=multi (RECOMP_GUEST_CPUS=all, was "
                                         + guestCpusWas + ") RECOMP_WAIT_LOG=" + Os.getenv("RECOMP_WAIT_LOG")
                                         + " RECOMP_KERNEL_LOG_BUDGET=" + Os.getenv("RECOMP_KERNEL_LOG_BUDGET")
                                         + " RECOMP_APU_TRACE=" + Os.getenv("RECOMP_APU_TRACE"));
@@ -600,6 +600,29 @@ public class ShellActivity extends SDLActivity {
         }
         if (menu != null)
             menu.release();
+        // Diagnostic build v5: rotate this session's log on the clean exit, so the
+        // bundle never depends on the launcher's exit-info dump alone. Synchronous
+        // with a bounded join: the process may be ended right after onDestroy.
+        Thread rotate = new Thread(() -> {
+            File f = LogProvider.gameLogFile(ShellActivity.this);
+            if (LogProvider.dumpOwnLogcat(f)) {
+                File last = LogProvider.lastGameLogFile(ShellActivity.this);
+                try (java.io.InputStream in = new java.io.FileInputStream(f);
+                     java.io.OutputStream out = new java.io.FileOutputStream(last)) {
+                    byte[] b = new byte[64 * 1024];
+                    for (int n; (n = in.read(b)) > 0; )
+                        out.write(b, 0, n);
+                } catch (java.io.IOException e) {
+                    // game.log alone still carries the session
+                }
+            }
+        }, "diag-rotate-log");
+        rotate.start();
+        try {
+            rotate.join(8000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
         super.onDestroy();
     }
 

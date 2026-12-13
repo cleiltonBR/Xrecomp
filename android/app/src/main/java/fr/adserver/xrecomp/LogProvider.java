@@ -67,13 +67,40 @@ public class LogProvider extends ContentProvider {
      * each pack's pack.json (toolkit/env, no game data). Files over 8 MB are skipped and
      * named in the README instead of silently dropped.
      */
+    /** Per-entry cap in the bundle: the TAIL is kept (never a silent drop). */
+    static final long DIAG_ENTRY_CAP = 24L * 1024 * 1024;
+
     static boolean buildDiagBundle(Context c) {
         File zip = diagFile(c);
         File d = zip.getParentFile();
         if (d != null && !(d.mkdirs() || d.isDirectory()))
             return false;
+        // v5: dump to a temp file and only replace last-game.log with a dump that
+        // actually has content, so a failed dump cannot destroy the copy the game
+        // process rotated on its clean exit (ShellActivity.onDestroy).
         File last = lastGameLogFile(c);
-        boolean haveLast = dumpLastGame(c, last);
+        File tmp = new File(d, LAST_GAME_LOG + ".tmp");
+        boolean dumped = dumpLastGame(c, tmp) && tmp.length() > 2048;
+        if (dumped) {
+            if (!tmp.renameTo(last)) {
+                try (java.io.InputStream in = new java.io.FileInputStream(tmp);
+                     java.io.OutputStream out = new java.io.FileOutputStream(last)) {
+                    copy(in, out);
+                } catch (IOException e) {
+                    dumped = false;
+                }
+                tmp.delete();
+            }
+        } else {
+            tmp.delete();
+        }
+        boolean haveLast = last.isFile() && last.length() > 0;
+        // v5: the whole uid's logcat tail, dumped NOW from the launcher process.
+        // An app reads its own uid's lines, so this captures the game session even
+        // while it is still running, and even if the exit-info dump above failed
+        // or the rotation never happened. This is the entry that cannot go stale.
+        File current = new File(d, "current-session.log");
+        boolean haveCurrent = dumpUidLogcat(current);
         StringBuilder readme = new StringBuilder();
         readme.append("# XRecomp Logs: diagnostic bundle\n");
         readme.append("# app ").append(c.getString(R.string.xba_version))
@@ -82,11 +109,16 @@ public class LogProvider extends ContentProvider {
               .append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL).append('\n');
         readme.append("# bundled ").append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
                 java.util.Locale.ROOT).format(new java.util.Date())).append('\n');
-        readme.append("# diag switches: RECOMP_WAIT_LOG=1, RECOMP_KERNEL_LOG_BUDGET=2000 (ShellActivity defaults)\n");
+        readme.append("# diag switches: RECOMP_WAIT_LOG=1, RECOMP_KERNEL_LOG_BUDGET=2000, RECOMP_APU_TRACE=1, RECOMP_GUEST_CPUS=all (ShellActivity defaults)\n");
+        readme.append("# current-session.log: uid logcat tail dumped at bundle time (newest session, running or not)\n");
+        readme.append("# last-game.log: ").append(dumped ? "fresh exit-info dump" : "rotated copy kept (fresh dump unavailable)").append('\n');
         if (!haveLast)
-            readme.append("# WARNING: last-game.log could not be dumped\n");
+            readme.append("# WARNING: no last-game.log\n");
+        if (!haveCurrent)
+            readme.append("# WARNING: current-session.log could not be dumped\n");
         java.util.List<File[]> entries = new java.util.ArrayList<>();   // {file, name-in-zip as File}
         java.util.List<String> names = new java.util.ArrayList<>();
+        if (haveCurrent) { entries.add(new File[] {current}); names.add("current-session.log"); }
         if (haveLast) { entries.add(new File[] {last}); names.add(LAST_GAME_LOG); }
         File crumbs = Breadcrumbs.file(c);
         if (crumbs.isFile()) { entries.add(new File[] {crumbs}); names.add("breadcrumbs.txt"); }
@@ -107,6 +139,16 @@ public class LogProvider extends ContentProvider {
                 File pj = new File(p, Pack.JSON);
                 if (pj.isFile()) { entries.add(new File[] {pj}); names.add("packs/" + p.getName() + "/pack.json"); }
             }
+        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT);
+        readme.append("# entries (name, bytes, modified):\n");
+        for (int i = 0; i < entries.size(); i++) {
+            File f = entries.get(i)[0];
+            readme.append("#   ").append(names.get(i)).append(' ').append(f.length())
+                  .append(' ').append(fmt.format(new java.util.Date(f.lastModified())));
+            if (f.length() > DIAG_ENTRY_CAP)
+                readme.append(" (tail ").append(DIAG_ENTRY_CAP).append(" bytes kept)");
+            readme.append('\n');
+        }
         try (java.util.zip.ZipOutputStream out = new java.util.zip.ZipOutputStream(
                 new java.io.BufferedOutputStream(new java.io.FileOutputStream(zip)))) {
             out.putNextEntry(new java.util.zip.ZipEntry("README.txt"));
@@ -114,10 +156,19 @@ public class LogProvider extends ContentProvider {
             out.closeEntry();
             for (int i = 0; i < entries.size(); i++) {
                 File f = entries.get(i)[0];
-                if (f.length() > 8L * 1024 * 1024)
-                    continue;   // named below would need a second pass; size cap is in the README contract
                 out.putNextEntry(new java.util.zip.ZipEntry(names.get(i)));
                 try (java.io.InputStream in = new java.io.FileInputStream(f)) {
+                    long skip = f.length() - DIAG_ENTRY_CAP;
+                    if (skip > 0) {
+                        out.write(("# ... head truncated, tail kept ...\n")
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        long skipped = 0;
+                        while (skipped < skip) {
+                            long n = in.skip(skip - skipped);
+                            if (n <= 0) break;
+                            skipped += n;
+                        }
+                    }
                     copy(in, out);
                 }
                 out.closeEntry();
@@ -126,6 +177,21 @@ public class LogProvider extends ContentProvider {
             return false;
         }
         return zip.isFile() && zip.length() > 0;
+    }
+
+    /** This uid's logcat tail (all our processes, game included) into f. */
+    static boolean dumpUidLogcat(File f) {
+        File d = f.getParentFile();
+        if (d != null && !(d.mkdirs() || d.isDirectory()))
+            return false;
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+            out.write(("# XRecomp Logs: uid logcat tail at bundle time\n")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            logcat(out, "-b", "main,system,crash", "-t", "100000");
+        } catch (IOException e) {
+            return false;
+        }
+        return f.isFile() && f.length() > 0;
     }
 
     private static void collect(java.util.List<File[]> entries, java.util.List<String> names,
@@ -210,7 +276,7 @@ public class LogProvider extends ContentProvider {
             out.write(head.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             if (exit != null) {
                 section(out, "the game process's log (pid " + exit.getPid() + ")");
-                logcat(out, "-b", "main,system,crash", "--pid=" + exit.getPid());
+                logcat(out, "-b", "main,system,crash", "-t", "100000", "--pid=" + exit.getPid());
             } else {
                 section(out, "the app's log");
                 logcat(out, "-b", "main,system,crash", "-t", "100000");

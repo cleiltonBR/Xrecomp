@@ -5708,10 +5708,8 @@ public class LauncherActivity extends Activity {
      * screen included, since the launcher dumps the dead process's logcat.
      */
     private void shareDiagLog() {
-        if (gameRunning()) {
-            setNote(getString(R.string.SHARE_LAST_GAME_LOG_RUNNING), NOTE_INFO);
-            return;
-        }
+        // v5: allowed while the game runs too — the bundle dumps the uid logcat
+        // tail at bundle time, so the current session is captured either way.
         new Thread(() -> {
             boolean ok = LogProvider.buildDiagBundle(this);
             File f = LogProvider.diagFile(this);
