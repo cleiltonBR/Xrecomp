@@ -11,6 +11,8 @@
 /* RECOMP_TLS, and the guest stack pointer the contention report walks. */
 #include "xbox_memory_layout.h"
 #include "kernel_kobj_state.h"
+#include "kernel_park.h"        /* guest-thread snapshot for the CS storm log */
+#include "platform/host_time.h" /* xbox_HostNowNs, the storm window clock */
 #include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h>
@@ -769,6 +771,111 @@ static void crt_lock_trace(const char *what, PRTL_CRITICAL_SECTION guest)
 
 extern RECOMP_TLS uint32_t g_xbox_kernel_caller;
 
+/* ---- CS storm detector (diagnostic build, logs-compartilhar) -------------
+ * A title polling a flag under a critical section enters/leaves the same CS
+ * millions of times a second (measured: ~1.4M/s on a mission load that never
+ * completes, fps 0, no fence wait, no file activity). The kernel-call log
+ * budget is long gone by then, so nothing names the lock or the caller.
+ * Per thread, count enters per CS address in a 1 s window (a small TLS
+ * table, no shared state, no clock read until the threshold is reached);
+ * past 50k enters inside the window, log the episode once -- CS address,
+ * guest caller, thread, rate -- plus a park-detector snapshot of every
+ * guest thread (state, last kernel ordinal, guest return VA), which is the
+ * sampler that separates "producer starved" from "signal never sent".
+ * While the storm lasts, one summary line (+ snapshot) every ~10 s. */
+#define CS_STORM_THRESHOLD   50000u
+#define CS_STORM_WINDOW_NS   1000000000ull
+#define CS_STORM_SUMMARY_NS 10000000000ull
+
+typedef struct {
+    uint32_t va;
+    uint64_t win_ns;        /* window start */
+    uint32_t count;         /* enters in this window */
+    uint64_t last_log_ns;
+    int      storming;
+} CsStorm;
+
+static RECOMP_TLS CsStorm t_cs_storm[16];
+
+static const char *cs_storm_state_name(int state)
+{
+    switch (state) {
+    case XBOX_PARK_RUNNING: return "running";
+    case XBOX_PARK_KERNEL:  return "kernel";
+    case XBOX_PARK_WAITING: return "waiting";
+    case XBOX_PARK_HELD:    return "held";
+    default:                return "?";
+    }
+}
+
+static void cs_storm_log(const char *kind, uint32_t va, uint64_t rate)
+{
+    XboxParkStats st;
+    int i;
+
+    fprintf(stderr, "  [CS-STORM] %s cs=0x%08X caller=0x%08X tid=%lu "
+                    "rate=%llu enters/s\n",
+            kind, va, g_xbox_kernel_caller, GetCurrentThreadId(),
+            (unsigned long long)rate);
+    xbox_ParkStatsGet(&st, 0);
+    fprintf(stderr, "  [CS-STORM] guest threads=%d parked=%d waiting=%d\n",
+            st.threads, st.parked, st.waiting);
+    for (i = 0; i < st.threads && i < XBOX_PARK_MAX_THREADS; i++)
+        fprintf(stderr, "  [CS-STORM]   tid=%lu state=%s ordinal=%u "
+                        "ret=0x%08X kcalls=%llu\n",
+                st.t[i].tid, cs_storm_state_name(st.t[i].state),
+                st.t[i].ordinal, st.t[i].ret_va,
+                (unsigned long long)st.t[i].kernel_calls);
+    fflush(stderr);
+}
+
+static void cs_storm_note(PRTL_CRITICAL_SECTION guest)
+{
+    uint32_t va;
+    CsStorm *e;
+    uint64_t now, elapsed, rate;
+
+    if (!guest)
+        return;
+    va = (uint32_t)((uintptr_t)guest - (uintptr_t)g_xbox_mem_offset);
+    e = &t_cs_storm[(va >> 4) & 15u];
+    if (e->va != va) {
+        e->va = va;
+        e->win_ns = 0;
+        e->count = 0;
+        e->last_log_ns = 0;
+        e->storming = 0;
+    }
+    if (++e->count < CS_STORM_THRESHOLD)
+        return;
+    now = xbox_HostNowNs();
+    if (!e->win_ns) {           /* first window: start it, count from here */
+        e->win_ns = now;
+        e->count = 0;
+        return;
+    }
+    elapsed = now - e->win_ns;
+    if (elapsed > CS_STORM_WINDOW_NS) {   /* hot, but not a storm */
+        e->win_ns = now;
+        e->count = 0;
+        e->storming = 0;
+        return;
+    }
+    rate = elapsed ? (uint64_t)e->count * 1000000000ull / elapsed : 0;
+    if (!e->storming) {
+        e->storming = 1;
+        e->last_log_ns = now;
+        cs_storm_log("episode", va, rate);
+        xbox_guest_backtrace(8);
+        fflush(stderr);
+    } else if (now - e->last_log_ns >= CS_STORM_SUMMARY_NS) {
+        e->last_log_ns = now;
+        cs_storm_log("summary", va, rate);
+    }
+    e->win_ns = now;
+    e->count = 0;
+}
+
 static void xbox_cs_note_owner(CRITICAL_SECTION* cs)
 {
     XBOX_CS_SLOT* slot = xbox_cs_slot_of(cs);
@@ -792,6 +899,7 @@ static void xbox_cs_clear_owner(CRITICAL_SECTION* cs)
 
 VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
 {
+    cs_storm_note(CriticalSection);
     if (g_cs_single_mode == 2) {           /* guest-struct mode */
         uint8_t* g = (uint8_t*)CriticalSection;
         uint32_t gva = (uint32_t)((uintptr_t)g - (uintptr_t)g_xbox_mem_offset);
@@ -922,6 +1030,8 @@ VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
 BOOLEAN __stdcall xbox_RtlTryEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
 {
     CRITICAL_SECTION* cs;
+
+    cs_storm_note(CriticalSection);
 
     if (g_cs_single_mode == 2 && cs_guest_is_cs((const uint8_t*)CriticalSection)) {
         uint8_t* g = (uint8_t*)CriticalSection;

@@ -130,13 +130,21 @@ public class ShellActivity extends SDLActivity {
          * default, only when nothing else set them. RECOMP_WAIT_LOG logs waits that timed out
          * or lasted >= 500 ms (what a title is blocked on); the kernel log budget is raised so
          * early-init visibility lasts longer. File-open failures, the [READ] 10 s summary and
-         * the periodic [KERNEL]/[GPU]/perf lines already log by default. No behaviour change. */
+         * the periodic [KERNEL]/[GPU]/perf lines already log by default.
+         * v3 experiment: RECOMP_GUEST_CPUS=all is forced (guest threads unpinned, truly
+         * parallel on host cores) to test whether the mission black screen -- a main-thread
+         * critical-section polling spin at ~1.4M enters/s -- is starvation of the producer
+         * thread on the one pinned core. Reversible: remove this block and the arm64 default
+         * (one core, for x86 store ordering) returns. The boot log line below proves it. */
         try {
             if (Os.getenv("RECOMP_WAIT_LOG") == null)
                 Os.setenv("RECOMP_WAIT_LOG", "1", true);
             if (Os.getenv("RECOMP_KERNEL_LOG_BUDGET") == null)
                 Os.setenv("RECOMP_KERNEL_LOG_BUDGET", "2000", true);
-            Log.i(LauncherActivity.TAG, "shell: diag build: RECOMP_WAIT_LOG=" + Os.getenv("RECOMP_WAIT_LOG")
+            String guestCpusWas = Os.getenv("RECOMP_GUEST_CPUS");
+            Os.setenv("RECOMP_GUEST_CPUS", "all", true);
+            Log.i(LauncherActivity.TAG, "shell: diag build v3: guest CPUs=multi (RECOMP_GUEST_CPUS=all, was "
+                                        + guestCpusWas + ") RECOMP_WAIT_LOG=" + Os.getenv("RECOMP_WAIT_LOG")
                                         + " RECOMP_KERNEL_LOG_BUDGET=" + Os.getenv("RECOMP_KERNEL_LOG_BUDGET"));
         } catch (ErrnoException e) {
             Log.w(LauncherActivity.TAG, "shell: cannot set diag env", e);
