@@ -46,6 +46,22 @@
         } \
     } while (0)
 
+/* Diag build v4 (logs-compartilhar): voice lifecycle transitions, deduped
+ * by state key per voice and capped by a global budget, so a title waiting
+ * on IDirectSoundBuffer::GetStatus leaves a trail of which voice never
+ * finished and whether its completion notifier was posted. */
+static unsigned s_voice_watch_budget = 600;
+static uint32_t s_voice_watch_key[MCPX_HW_MAX_VOICES];
+#define VOICE_WATCH(...) do { \
+        if (s_voice_watch_budget) { \
+            s_voice_watch_budget--; \
+            fprintf(stderr, "  [VOICE] "); \
+            fprintf(stderr, __VA_ARGS__); \
+            fputc('\n', stderr); \
+            fflush(stderr); \
+        } \
+    } while (0)
+
 /* ============================================================
  * Voice list register table
  * ============================================================ */
@@ -72,6 +88,9 @@ static void set_notify_status(MCPXAPUState *d, uint32_t v, int notifier,
 
     stb_phys(address_space_memory, notify_offset, (uint8_t)status);
     stb_phys(address_space_memory, notify_offset - 1, 1);
+    VOICE_WATCH("notify v=%u notifier=%d status=%d fenaddr=0x%08X off=0x%08X class=%s",
+                v, notifier, status, (unsigned)d->regs[NV_PAPU_FENADDR],
+                (unsigned)notify_offset, mcpx_apu_phys_class(notify_offset));
 
     qatomic_or(&d->regs[NV_PAPU_ISTS],
                NV_PAPU_ISTS_FEVINTSTS | NV_PAPU_ISTS_FENINTSTS);
@@ -145,6 +164,7 @@ static void voice_set_mask(MCPXAPUState *d, uint16_t voice_handle,
 
 static void voice_off(MCPXAPUState *d, uint16_t v)
 {
+    VOICE_WATCH("off v=%u", v);
     voice_set_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                    NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE, 0);
 
@@ -316,6 +336,12 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         voice_reset_filters(d, (uint16_t)selected_handle);
         voice_set_mask(d, (uint16_t)selected_handle, NV_PAVS_VOICE_PAR_STATE,
                        NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE, 1);
+        VOICE_WATCH("on v=%u fmt=0x%08X ebo=%u list=%u", selected_handle,
+                    (unsigned)voice_get_mask(d, (uint16_t)selected_handle,
+                        NV_PAVS_VOICE_CFG_FMT, 0xFFFFFFFF),
+                    (unsigned)voice_get_mask(d, (uint16_t)selected_handle,
+                        NV_PAVS_VOICE_PAR_NEXT, NV_PAVS_VOICE_PAR_NEXT_EBO),
+                    list);
 
         if (!locked) voice_lock(d, (uint16_t)selected_handle, false);
         break;
@@ -328,6 +354,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
             break;
         }
 
+        VOICE_WATCH("guest VOICE_RELEASE v=%u", selected_handle);
         bool locked = is_voice_locked(d, (uint16_t)selected_handle);
         if (!locked) voice_lock(d, (uint16_t)selected_handle, true);
 
@@ -358,10 +385,15 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
                          argument & NV1BA0_PIO_VOICE_OFF_HANDLE);
             break;
         }
+        VOICE_WATCH("guest VOICE_OFF v=%u",
+                    argument & NV1BA0_PIO_VOICE_OFF_HANDLE);
         voice_off(d, (uint16_t)(argument & NV1BA0_PIO_VOICE_OFF_HANDLE));
         break;
 
     case NV1BA0_PIO_VOICE_PAUSE:
+        VOICE_WATCH("guest VOICE_PAUSE v=%u action=%d",
+                    argument & NV1BA0_PIO_VOICE_PAUSE_HANDLE,
+                    (argument & NV1BA0_PIO_VOICE_PAUSE_ACTION) != 0);
         voice_set_mask(d, (uint16_t)(argument & NV1BA0_PIO_VOICE_PAUSE_HANDLE),
                        NV_PAVS_VOICE_PAR_STATE, NV_PAVS_VOICE_PAR_STATE_PAUSED,
                        (argument & NV1BA0_PIO_VOICE_PAUSE_ACTION) != 0);
@@ -1568,6 +1600,35 @@ static void voice_process(MCPXAPUState *d,
     unsigned int output_channels = channels;
     bool paused = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                  NV_PAVS_VOICE_PAR_STATE_PAUSED) != 0;
+
+    {
+        uint32_t fmt = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT, 0xFFFFFFFF);
+        uint32_t key = 1u | (paused ? 2u : 0u)
+            | ((fmt & NV_PAVS_VOICE_CFG_FMT_LOOP) ? 4u : 0u)
+            | ((fmt & NV_PAVS_VOICE_CFG_FMT_DATA_TYPE) ? 8u : 0u)
+            | ((fmt & NV_PAVS_VOICE_CFG_FMT_PERSIST) ? 16u : 0u)
+            | (voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+                              NV_PAVS_VOICE_PAR_STATE_EACUR) << 8)
+            | (voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+                              NV_PAVS_VOICE_PAR_STATE_EFCUR) << 16);
+        if (s_voice_watch_key[v] != key) {
+            s_voice_watch_key[v] = key;
+            VOICE_WATCH("state v=%u paused=%d loop=%d stream=%d persist=%d "
+                        "ea=%u ef=%u cbo=%u ebo=%u fmt=0x%08X", v, paused,
+                        !!(fmt & NV_PAVS_VOICE_CFG_FMT_LOOP),
+                        !!(fmt & NV_PAVS_VOICE_CFG_FMT_DATA_TYPE),
+                        !!(fmt & NV_PAVS_VOICE_CFG_FMT_PERSIST),
+                        (unsigned)voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+                            NV_PAVS_VOICE_PAR_STATE_EACUR),
+                        (unsigned)voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+                            NV_PAVS_VOICE_PAR_STATE_EFCUR),
+                        (unsigned)voice_get_mask(d, v, NV_PAVS_VOICE_PAR_OFFSET,
+                            NV_PAVS_VOICE_PAR_OFFSET_CBO),
+                        (unsigned)voice_get_mask(d, v, NV_PAVS_VOICE_PAR_NEXT,
+                            NV_PAVS_VOICE_PAR_NEXT_EBO),
+                        fmt);
+        }
+    }
 
     struct McpxApuDebugVoice *dbg = &g_dbg.vp.v[v];
     dbg->active = true;
