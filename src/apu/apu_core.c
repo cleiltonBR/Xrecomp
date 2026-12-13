@@ -413,9 +413,10 @@ uint64_t mcpx_apu_read(void *opaque, hwaddr addr, unsigned int size)
         break;
     }
 
-    if (apu_mmio_trace())
-        fprintf(stderr, "[APU] read  [0x%05llX] size=%u -> 0x%08llX\n",
-                (unsigned long long)addr, size, (unsigned long long)r);
+    /* Diag build v6: no per-read trace line. RECOMP_APU_TRACE reads
+     * flooded the shared log tail (64k lines in the v5 mission session)
+     * and hid the [VOICE] notify/[APU-IRQ] lines the trace exists for.
+     * Writes still trace; reads are counted in the summaries. */
     (void)size;
     return r;
 }

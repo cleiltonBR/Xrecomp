@@ -78,8 +78,8 @@ static const struct {
  * Notify status helper
  * ============================================================ */
 
-static void set_notify_status(MCPXAPUState *d, uint32_t v, int notifier,
-                              int status)
+static hwaddr set_notify_status_ex(MCPXAPUState *d, uint32_t v, int notifier,
+                                   int status, bool log)
 {
     hwaddr notify_offset = d->regs[NV_PAPU_FENADDR];
     notify_offset += 16 * (MCPX_HW_NOTIFIER_BASE_OFFSET +
@@ -88,13 +88,51 @@ static void set_notify_status(MCPXAPUState *d, uint32_t v, int notifier,
 
     stb_phys(address_space_memory, notify_offset, (uint8_t)status);
     stb_phys(address_space_memory, notify_offset - 1, 1);
-    VOICE_WATCH("notify v=%u notifier=%d status=%d fenaddr=0x%08X off=0x%08X class=%s",
-                v, notifier, status, (unsigned)d->regs[NV_PAPU_FENADDR],
-                (unsigned)notify_offset, mcpx_apu_phys_class(notify_offset));
+    if (log)
+        VOICE_WATCH("notify v=%u notifier=%d status=%d fenaddr=0x%08X off=0x%08X class=%s",
+                    v, notifier, status, (unsigned)d->regs[NV_PAPU_FENADDR],
+                    (unsigned)notify_offset, mcpx_apu_phys_class(notify_offset));
 
     qatomic_or(&d->regs[NV_PAPU_ISTS],
                NV_PAPU_ISTS_FEVINTSTS | NV_PAPU_ISTS_FENINTSTS);
     d->set_irq = true;
+    return notify_offset;
+}
+
+static void set_notify_status(MCPXAPUState *d, uint32_t v, int notifier,
+                              int status)
+{
+    (void)set_notify_status_ex(d, v, notifier, status, true);
+}
+
+/* Diag build v6 (logs-compartilhar): a looping voice never reached
+ * voice_off, so no completion notifier/IRQ was ever posted for it and a
+ * title polling IDirectSoundBuffer::GetStatus in its audio teardown
+ * (MOH EA: Play(DSBPLAY_LOOPING) on a 31-sample silent segment, then
+ * GetStatus until PLAYING clears) spun forever -- the guest DSOUND lib
+ * only clears its PLAYING word (voice+0x12) from its ISR, reacting to
+ * this notifier. Post the same DONE notifier voice_off posts at every
+ * completed loop wrap, so the ISR runs and can retire the buffer.
+ * RECOMP_APU_LOOP_NOTIFY gates it; the diag shell turns it on.
+ * Logging is per voice at powers of two wraps: a 31-sample loop wraps
+ * ~1500x/s and must not flood the log it is meant to explain. */
+static int s_loop_notify = -1;
+static uint32_t s_loop_wraps[MCPX_HW_MAX_VOICES];
+
+static void voice_loop_wrap_notify(MCPXAPUState *d, uint32_t v)
+{
+    if (s_loop_notify < 0)
+        s_loop_notify = apu_env_on("RECOMP_APU_LOOP_NOTIFY");
+    if (!s_loop_notify)
+        return;
+    uint32_t wraps = ++s_loop_wraps[v];
+    hwaddr off = set_notify_status_ex(d, v, MCPX_HW_NOTIFIER_SSLA_DONE,
+                                      NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS,
+                                      false);
+    if ((wraps & (wraps - 1)) == 0)
+        VOICE_WATCH("loop-wrap notify v=%u wraps=%u fenaddr=0x%08X off=0x%08X class=%s",
+                    v, wraps, (unsigned)d->regs[NV_PAPU_FENADDR],
+                    (unsigned)off, mcpx_apu_phys_class(off));
 }
 
 /* ============================================================
@@ -1481,6 +1519,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
         } else {
             if (loop) {
                 cbo = lbo;
+                voice_loop_wrap_notify(d, v);
             } else {
                 cbo = ebo;
                 voice_off(d, (uint16_t)v);

@@ -142,15 +142,23 @@ public class ShellActivity extends SDLActivity {
             if (Os.getenv("RECOMP_KERNEL_LOG_BUDGET") == null)
                 Os.setenv("RECOMP_KERNEL_LOG_BUDGET", "2000", true);
             /* v4: the spin is a DirectSound GetStatus poll waiting for a voice to
-             * finish; RECOMP_APU_TRACE adds voice positions/VSTAT/[APU-IRQ] lines. */
+             * finish; RECOMP_APU_TRACE adds voice positions/VSTAT/[APU-IRQ] lines.
+             * v6 fix: the v5 log proved the waited-on voices loop a 31-sample
+             * silent segment forever (loop=1, paused=0), so no completion
+             * notifier/IRQ ever reached the guest DSOUND ISR that clears
+             * PLAYING. RECOMP_APU_LOOP_NOTIFY posts that notifier at every
+             * completed loop wrap. */
             if (Os.getenv("RECOMP_APU_TRACE") == null)
                 Os.setenv("RECOMP_APU_TRACE", "1", true);
+            if (Os.getenv("RECOMP_APU_LOOP_NOTIFY") == null)
+                Os.setenv("RECOMP_APU_LOOP_NOTIFY", "1", true);
             String guestCpusWas = Os.getenv("RECOMP_GUEST_CPUS");
             Os.setenv("RECOMP_GUEST_CPUS", "all", true);
-            Log.i(LauncherActivity.TAG, "shell: diag build v5: guest CPUs=multi (RECOMP_GUEST_CPUS=all, was "
+            Log.i(LauncherActivity.TAG, "shell: diag build v6: guest CPUs=multi (RECOMP_GUEST_CPUS=all, was "
                                         + guestCpusWas + ") RECOMP_WAIT_LOG=" + Os.getenv("RECOMP_WAIT_LOG")
                                         + " RECOMP_KERNEL_LOG_BUDGET=" + Os.getenv("RECOMP_KERNEL_LOG_BUDGET")
-                                        + " RECOMP_APU_TRACE=" + Os.getenv("RECOMP_APU_TRACE"));
+                                        + " RECOMP_APU_TRACE=" + Os.getenv("RECOMP_APU_TRACE")
+                                        + " RECOMP_APU_LOOP_NOTIFY=" + Os.getenv("RECOMP_APU_LOOP_NOTIFY"));
         } catch (ErrnoException e) {
             Log.w(LauncherActivity.TAG, "shell: cannot set diag env", e);
         }
