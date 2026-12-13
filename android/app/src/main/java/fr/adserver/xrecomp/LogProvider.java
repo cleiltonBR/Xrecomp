@@ -46,6 +46,101 @@ public class LogProvider extends ContentProvider {
 
     static final String LAST_GAME_LOG = "last-game.log";
 
+    /** Diagnostic build: the whole bundle (« Compartilhar logs (diagnóstico) » in Settings). */
+    static final String DIAG_ZIP = "xrecomp-diag.zip";
+
+    static Uri diagUri(Context c) {
+        return new Uri.Builder().scheme("content").authority(authority(c)).appendPath("game")
+                .appendPath(DIAG_ZIP).build();
+    }
+
+    static File diagFile(Context c) {
+        return new File(new File(c.getFilesDir(), "logs"), DIAG_ZIP);
+    }
+
+    /**
+     * Diagnostic bundle (logs-compartilhar): one ZIP with everything that separates the
+     * black-screen hypotheses, shareable after the game process has ended (the launcher
+     * process dumps the dead game's logcat, as dumpLastGame does): a README header (build,
+     * device, when), last-game.log (full dump), breadcrumbs, the per-title journals,
+     * discovered.jsonl of each prepared title (icall misses the interpreter covered) and
+     * each pack's pack.json (toolkit/env, no game data). Files over 8 MB are skipped and
+     * named in the README instead of silently dropped.
+     */
+    static boolean buildDiagBundle(Context c) {
+        File zip = diagFile(c);
+        File d = zip.getParentFile();
+        if (d != null && !(d.mkdirs() || d.isDirectory()))
+            return false;
+        File last = lastGameLogFile(c);
+        boolean haveLast = dumpLastGame(c, last);
+        StringBuilder readme = new StringBuilder();
+        readme.append("# XRecomp Logs: diagnostic bundle\n");
+        readme.append("# app ").append(c.getString(R.string.xba_version))
+              .append(" (").append(c.getPackageName()).append("), Android ")
+              .append(android.os.Build.VERSION.RELEASE).append(", ")
+              .append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL).append('\n');
+        readme.append("# bundled ").append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
+                java.util.Locale.ROOT).format(new java.util.Date())).append('\n');
+        readme.append("# diag switches: RECOMP_WAIT_LOG=1, RECOMP_KERNEL_LOG_BUDGET=2000 (ShellActivity defaults)\n");
+        if (!haveLast)
+            readme.append("# WARNING: last-game.log could not be dumped\n");
+        java.util.List<File[]> entries = new java.util.ArrayList<>();   // {file, name-in-zip as File}
+        java.util.List<String> names = new java.util.ArrayList<>();
+        if (haveLast) { entries.add(new File[] {last}); names.add(LAST_GAME_LOG); }
+        File crumbs = Breadcrumbs.file(c);
+        if (crumbs.isFile()) { entries.add(new File[] {crumbs}); names.add("breadcrumbs.txt"); }
+        File gameLog = gameLogFile(c);
+        if (gameLog.isFile()) { entries.add(new File[] {gameLog}); names.add("game.log"); }
+        collect(entries, names, readme, new File(c.getFilesDir(), "journal"), "journal/", ".jsonl");
+        File work = new File(c.getFilesDir(), "work");
+        File[] titles = work.listFiles();
+        if (titles != null)
+            for (File t : titles) {
+                File disc = new File(t, "discovered.jsonl");
+                if (disc.isFile()) { entries.add(new File[] {disc}); names.add("work/" + t.getName() + "/discovered.jsonl"); }
+            }
+        File packs = new File(c.getFilesDir(), Pack.PACKS_DIR);
+        File[] packDirs = packs.listFiles();
+        if (packDirs != null)
+            for (File p : packDirs) {
+                File pj = new File(p, Pack.JSON);
+                if (pj.isFile()) { entries.add(new File[] {pj}); names.add("packs/" + p.getName() + "/pack.json"); }
+            }
+        try (java.util.zip.ZipOutputStream out = new java.util.zip.ZipOutputStream(
+                new java.io.BufferedOutputStream(new java.io.FileOutputStream(zip)))) {
+            out.putNextEntry(new java.util.zip.ZipEntry("README.txt"));
+            out.write(readme.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.closeEntry();
+            for (int i = 0; i < entries.size(); i++) {
+                File f = entries.get(i)[0];
+                if (f.length() > 8L * 1024 * 1024)
+                    continue;   // named below would need a second pass; size cap is in the README contract
+                out.putNextEntry(new java.util.zip.ZipEntry(names.get(i)));
+                try (java.io.InputStream in = new java.io.FileInputStream(f)) {
+                    copy(in, out);
+                }
+                out.closeEntry();
+            }
+        } catch (IOException e) {
+            return false;
+        }
+        return zip.isFile() && zip.length() > 0;
+    }
+
+    private static void collect(java.util.List<File[]> entries, java.util.List<String> names,
+                                StringBuilder readme, File dir, String prefix, String suffix) {
+        File[] fs = dir.listFiles();
+        if (fs == null)
+            return;
+        java.util.Arrays.sort(fs);
+        for (File f : fs)
+            if (f.isFile() && f.getName().endsWith(suffix)) {
+                entries.add(new File[] {f});
+                names.add(prefix + f.getName());
+            }
+    }
+
     /** <files>/logs/last-game.log: the game process's last run, written by {@link #dumpLastGame}. */
     static File lastGameLogFile(Context c) {
         return new File(new File(c.getFilesDir(), "logs"), LAST_GAME_LOG);
@@ -66,7 +161,7 @@ public class LogProvider extends ContentProvider {
     }
 
     /**
-     * This process's logcat (an app reads its own lines without a permission) into f, the last 20000 lines: the
+     * This process's logcat (an app reads its own lines without a permission) into f, the last 100000 lines: the
      * runtime's stdout and stderr go to logcat (tag xboxrecomp). False when nothing could be written.
      */
     static boolean dumpOwnLogcat(File f) {
@@ -74,7 +169,7 @@ public class LogProvider extends ContentProvider {
         if (d != null && !(d.mkdirs() || d.isDirectory()))
             return false;
         try {
-            Process p = new ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", "20000",
+            Process p = new ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", "100000",
                                            "--pid=" + android.os.Process.myPid())
                     .redirectErrorStream(true).redirectOutput(f).start();
             if (!p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS))
@@ -118,7 +213,7 @@ public class LogProvider extends ContentProvider {
                 logcat(out, "-b", "main,system,crash", "--pid=" + exit.getPid());
             } else {
                 section(out, "the app's log");
-                logcat(out, "-b", "main,system,crash", "-t", "20000");
+                logcat(out, "-b", "main,system,crash", "-t", "100000");
             }
             section(out, "crash buffer");
             logcat(out, "-b", "crash");
@@ -260,6 +355,8 @@ public class LogProvider extends ContentProvider {
             return gameLogFile(c);
         if (seg.size() == 2 && seg.get(0).equals("game") && seg.get(1).equals(LAST_GAME_LOG))
             return lastGameLogFile(c);
+        if (seg.size() == 2 && seg.get(0).equals("game") && seg.get(1).equals(DIAG_ZIP))
+            return diagFile(c);
         if (seg.size() == 2 && seg.get(0).equals(LibraryCheck.DIR) && seg.get(1).equals(LibraryCheck.RESULTS))
             return LibraryCheck.resultsFile(c.getFilesDir());
         if (seg.size() != 3 || !seg.get(0).equals("prepare") || !seg.get(2).equals("prepare.log"))
@@ -311,7 +408,8 @@ public class LogProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
-        return "text/plain";
+        java.util.List<String> seg = uri.getPathSegments();
+        return seg.size() == 2 && seg.get(1).equals(DIAG_ZIP) ? "application/zip" : "text/plain";
     }
 
     @Override

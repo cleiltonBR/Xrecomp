@@ -293,6 +293,9 @@
     <string name="SHARE_LAST_GAME_LOG_DETAIL">After a game closed or crashed: what it logged, how it ended and the crash\'s backtrace, in one text file to send to whatever app you pick. It holds no game data.</string>
     <string name="SHARE_LAST_GAME_LOG_RUNNING">A game is running: share its log from its own menu, or quit it first.</string>
     <string name="SHARE_LAST_GAME_LOG_SUBJECT">XRecomp: the last game\'s log</string>
+    <string name="SHARE_DIAG_LOG">Compartilhar logs (diagnóstico)</string>
+    <string name="SHARE_DIAG_LOG_DETAIL">Build de diagnóstico: depois de fechar o jogo (inclusive na tela preta), envia um ZIP com o log completo da última sessão, breadcrumbs, journal e discovered.jsonl. Sem dados do jogo.</string>
+    <string name="SHARE_DIAG_LOG_SUBJECT">XRecomp Logs: pacote de diagnóstico</string>
     <string name="REPORT_BUTTON">Send report</string>
     <string name="REPORT_TITLE">Send a report</string>
     <string name="REPORT_EXPLAIN">Sent to the XRecomp developers only if you choose Send: what is below and the log, without folders, addresses or links. No game data, no account.</string>

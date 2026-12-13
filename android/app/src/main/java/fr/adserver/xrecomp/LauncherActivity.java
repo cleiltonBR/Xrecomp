@@ -3090,6 +3090,8 @@ public class LauncherActivity extends Activity {
                                           Theme.TEXT_DIM));
             listRow(list, getString(R.string.SHARE_LAST_GAME_LOG), getString(R.string.SHARE_LAST_GAME_LOG_DETAIL),
                     this::shareLastGameLog);
+            listRow(list, getString(R.string.SHARE_DIAG_LOG), getString(R.string.SHARE_DIAG_LOG_DETAIL),
+                    this::shareDiagLog);
             if (CrashReport.available(this))
                 listRow(list, getString(R.string.REPORT_LAST_GAME), getString(R.string.REPORT_LAST_GAME_DETAIL),
                         this::reportLastGame);
@@ -5698,6 +5700,40 @@ public class LauncherActivity extends Activity {
                 }
             });
         }, "last-game-log").start();
+    }
+
+    /**
+     * « Compartilhar logs (diagnóstico) » (Settings › Advanced, diagnostic build): the whole
+     * bundle (LogProvider.buildDiagBundle) as one ZIP, after the game has ended — black
+     * screen included, since the launcher dumps the dead process's logcat.
+     */
+    private void shareDiagLog() {
+        if (gameRunning()) {
+            setNote(getString(R.string.SHARE_LAST_GAME_LOG_RUNNING), NOTE_INFO);
+            return;
+        }
+        new Thread(() -> {
+            boolean ok = LogProvider.buildDiagBundle(this);
+            File f = LogProvider.diagFile(this);
+            Log.i(TAG, "launcher: diag bundle " + (ok ? f.length() + " bytes" : "not written"));
+            runOnUiThread(() -> {
+                if (!ok) {
+                    setNote(getString(R.string.SHARE_LOG_NONE), NOTE_INFO);
+                    return;
+                }
+                Uri uri = LogProvider.diagUri(this);
+                Intent send = new Intent(Intent.ACTION_SEND).setType("application/zip")
+                        .putExtra(Intent.EXTRA_STREAM, uri)
+                        .putExtra(Intent.EXTRA_SUBJECT, getString(R.string.SHARE_DIAG_LOG_SUBJECT))
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                send.setClipData(android.content.ClipData.newRawUri(LogProvider.DIAG_ZIP, uri));
+                try {
+                    startActivity(Intent.createChooser(send, getString(R.string.SHARE_DIAG_LOG)));
+                } catch (ActivityNotFoundException e) {
+                    setNote(getString(R.string.SHARE_LOG_NO_APP), NOTE_ERROR);
+                }
+            });
+        }, "diag-bundle").start();
     }
 
     /** « Share log »: prepare.log through LogProvider, to whatever app the player picks. */

@@ -52,10 +52,14 @@ public class ShellActivity extends SDLActivity {
         @Override
         public void run() {
             int[] st = stats();
-            if (st != null && st[0] > 0)
-                Log.i(LauncherActivity.TAG, String.format(Locale.ROOT, "shell: fps %.1f, %d draws, companion %s",
-                                                          st[0] / 100f, st[1],
-                                                          companion != null && companion.isShowing() ? "shown" : "off"));
+            /* Diagnostic build: log every tick, fps 0 included. On a black screen the old
+             * condition (fps > 0) went silent exactly when the line mattered; a tick that
+             * keeps arriving with fps 0 / draws frozen separates "process alive, no frames"
+             * from "process dead", and the draw count shows whether rendering still runs. */
+            Log.i(LauncherActivity.TAG, String.format(Locale.ROOT,
+                                                      "shell: diag heartbeat fps %.1f, %d draws, companion %s",
+                                                      st != null ? st[0] / 100f : -1f, st != null ? st[1] : -1,
+                                                      companion != null && companion.isShowing() ? "shown" : "off"));
             fpsLog.postDelayed(this, 10_000);
         }
     };
@@ -122,6 +126,21 @@ public class ShellActivity extends SDLActivity {
         Console console = applyGameSettings(rom != null);
         boolean checked = LibraryCheck.applyRunEnv(this);   // a library check's run: status file and pad script (XBA-130)
         applyBuiltinPad();
+        /* Diagnostic build (logs-compartilhar): safe, already-existing runtime switches on by
+         * default, only when nothing else set them. RECOMP_WAIT_LOG logs waits that timed out
+         * or lasted >= 500 ms (what a title is blocked on); the kernel log budget is raised so
+         * early-init visibility lasts longer. File-open failures, the [READ] 10 s summary and
+         * the periodic [KERNEL]/[GPU]/perf lines already log by default. No behaviour change. */
+        try {
+            if (Os.getenv("RECOMP_WAIT_LOG") == null)
+                Os.setenv("RECOMP_WAIT_LOG", "1", true);
+            if (Os.getenv("RECOMP_KERNEL_LOG_BUDGET") == null)
+                Os.setenv("RECOMP_KERNEL_LOG_BUDGET", "2000", true);
+            Log.i(LauncherActivity.TAG, "shell: diag build: RECOMP_WAIT_LOG=" + Os.getenv("RECOMP_WAIT_LOG")
+                                        + " RECOMP_KERNEL_LOG_BUDGET=" + Os.getenv("RECOMP_KERNEL_LOG_BUDGET"));
+        } catch (ErrnoException e) {
+            Log.w(LauncherActivity.TAG, "shell: cannot set diag env", e);
+        }
         super.onCreate(savedInstanceState);
         if (mBrokenLibraries)
             return;   // SDLActivity shows its error dialog and finishes
