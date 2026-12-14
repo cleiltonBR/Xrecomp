@@ -154,7 +154,7 @@ public class ShellActivity extends SDLActivity {
                 Os.setenv("RECOMP_APU_LOOP_NOTIFY", "1", true);
             String guestCpusWas = Os.getenv("RECOMP_GUEST_CPUS");
             Os.setenv("RECOMP_GUEST_CPUS", "all", true);
-            Log.i(LauncherActivity.TAG, "shell: diag build v13: guest CPUs=multi (RECOMP_GUEST_CPUS=all, was "
+            Log.i(LauncherActivity.TAG, "shell: diag build v14: guest CPUs=multi (RECOMP_GUEST_CPUS=all, was "
                                         + guestCpusWas + ") RECOMP_WAIT_LOG=" + Os.getenv("RECOMP_WAIT_LOG")
                                         + " RECOMP_KERNEL_LOG_BUDGET=" + Os.getenv("RECOMP_KERNEL_LOG_BUDGET")
                                         + " RECOMP_APU_TRACE=" + Os.getenv("RECOMP_APU_TRACE")

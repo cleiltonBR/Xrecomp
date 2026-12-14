@@ -235,6 +235,8 @@ static volatile int s_idx3_ever_posted; /* keep sampling cons3 after disarm */
 /* Diag v13: DPC done-method trace + list-member slot3 post (below,
  * after snd_ptr_sane). Prototypes here: arm/wrap paths call into it. */
 static void idx3_list_post_maybe(const char *why);
+static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument);
+static void idle_retire_maybe(const char *why);
 static volatile unsigned long long s_trace_armed_budget; /* reset on arm */
 
 static uint64_t loop_now_ms(void);
@@ -619,6 +621,7 @@ static void idx3_list_post_maybe(const char *why)
         g_apu_ram_ptr[0x80000000u + sa + 0x3F] = 1;
         posted++;
     }
+    idle_retire_maybe(why);
     s_trace_list_posts += posted;
     s_trace_list_post_calls++;
     s_idx3_ever_posted = 1;
@@ -627,6 +630,154 @@ static void idx3_list_post_maybe(const char *why)
                         "members=%d posted=%d bad=%d total_posts=%llu\n",
                 why, ctx, sn.n, posted, sn.bad, s_trace_list_posts);
     fflush(stderr);
+}
+
+
+/* ============================================================
+ * Diag v14 (logs-compartilhar): o que limpa o bit 0x8000.
+ *
+ * Veredito v13: LIST_POST consumiu no teardown (word 0x030B->0x8101,
+ * s3_consumed=1) mas PLAYING nao limpa: (word&0x8001)==0x8001.
+ * Disasm da secao DSOUND (XBE, objdump):
+ * - done sub_002F0CEC: se (word&3)==3, ctx84++, word&=0x3111,
+ *   word+2&=0xFD7F; se cls(voice+0x65)<3, word|=0x8000 (helper
+ *   2F11D1) e para as HW voices via MMIO 0xFE820xxx. Senao, se
+ *   !(word&0x8000) chama vtable+0x20. Repostar slot3 apos o consumo
+ *   e inutil: word&3 vira 1, cai no ramo else e o 0x8000 barra.
+ * - retire sub_002EFF93: unlink voice+0x4C, cls=0xFF; se
+ *   word&0x8000, word&=0x7FFF e RETORNA (sem slot/DPC). Senao
+ *   escreve slots+0x3F=1, enfileira ctx+0x4A0, ctx+0x4B8|=0x40 e
+ *   agenda o DPC. E o UNICO lugar da secao com imm 0x7FFF: so o
+ *   retire limpa o 0x8000.
+ * - EEA7F(ctx,hw) -> retire, condicoes: hw<0x100, ctx+0x84==0
+ *   (done/DPC incrementam ctx84: barrado durante eles), bit ativo
+ *   da tabela guest de vozes ([global]+hw*0x80+4 & 0x800000)==0,
+ *   voice=ctx+0x88+hw*4, hw == ultimo id (voice+0xA+nhw*2), no
+ *   voice+0x4C linkado (flink != proprio endereco).
+ * Boot v11 limpou (0x0101) porque o retire rodou ANTES do done:
+ * cls=0xFF>=3, done nao seta 0x8000. No teardown o LIST_POST
+ * escreveu slot3 sem retire: cls=0<3, done seta 0x8000 e espera o
+ * retire -- que nunca vem, porque o trap idle (SE2FE_IDLE_VOICE)
+ * so e apresentado p/ vozes ainda nas listas HW do vp_frame; a voz
+ * parada pelo done sai da lista e ninguem apresenta o evento. No
+ * HW real parar a voz gera o idle.
+ *
+ * Mecanismo v14 (switch RECOMP_APU_IDLE_RETIRE, default on, =0
+ * desliga; generico, sem enderecos do titulo): apos o primeiro arm
+ * do spin, membro das listas com (word&0x8001)==0x8001 e nhw>0
+ * recebe o trap idle do seu ultimo HW (o unico que o EEA7F aceita),
+ * dosado a 500 ms, um por ciclo, respeitando trap pendente
+ * (FECTL) e o gate FETFORCE1 (dentro de fe_method). Log [RETIRE]
+ * limitado com as pre-condicoes do EEA7F legiveis genericamente
+ * (ctx84, mapa, no linkado, gate) e o resultado no ciclo seguinte
+ * (word/cls depois). Contadores no [TRACE]. Se apresentar e nao
+ * limpar, o elo e o bit da tabela guest ou o roteamento ISR/FEV
+ * ([ISR] fev_acks discrimina).
+ * ============================================================ */
+static int s_idle_retire_switch = -1;
+static uint64_t s_idle_retire_last_ms;
+static volatile unsigned long long s_retire_presented, s_retire_cleared;
+static volatile unsigned long long s_retire_still, s_retire_blocked;
+static unsigned long long s_retire_log_left = 16;
+static uint32_t s_retire_pending_voice;
+static int s_retire_pending_word, s_retire_pending_hw;
+
+static void idle_retire_maybe(const char *why)
+{
+    if (s_idle_retire_switch < 0) {
+        const char *e = getenv("RECOMP_APU_IDLE_RETIRE");
+        s_idle_retire_switch = !(e && *e == '0');
+        fprintf(stderr, "  [RETIRE] idle-retire switch=%d "
+                        "(RECOMP_APU_IDLE_RETIRE=%s, v14 default on)\n",
+                s_idle_retire_switch, e ? e : "(unset)");
+        fflush(stderr);
+    }
+    MCPXAPUState *d = s_loop_d;
+    if (!s_idle_retire_switch || !d || !g_apu_ram_ptr)
+        return;
+    if (!s_idx3_armed && s_idx3_arm_count == 0)
+        return; /* boot/menu intocados ate o primeiro spin */
+    uint32_t ctx = s_trace_ctx;
+    if (!trace_ctx_valid(ctx))
+        return;
+    uint64_t now = loop_now_ms();
+    if (now - s_idle_retire_last_ms < 500)
+        return;
+    s_idle_retire_last_ms = now;
+    uint32_t ca = ctx & 0x03FFFFFFu;
+    /* Resultado da apresentacao anterior. */
+    if (s_retire_pending_voice) {
+        uint32_t va = s_retire_pending_voice & 0x03FFFFFFu;
+        int w = *(uint16_t *)(g_apu_ram_ptr + va + 0x12);
+        int cls = g_apu_ram_ptr[va + 0x65];
+        if (!(w & 0x8000))
+            s_retire_cleared++;
+        else
+            s_retire_still++;
+        if (s_retire_log_left > 0) {
+            s_retire_log_left--;
+            fprintf(stderr, "  [RETIRE] result voice=0x%08X hw=%d "
+                            "word %04X->%04X cls=%d %s presented=%llu "
+                            "cleared=%llu still=%llu blocked=%llu\n",
+                    s_retire_pending_voice, s_retire_pending_hw,
+                    s_retire_pending_word, w, cls,
+                    (w & 0x8000) ? "STILL-8000" : "CLEARED",
+                    s_retire_presented, s_retire_cleared,
+                    s_retire_still, s_retire_blocked);
+            fflush(stderr);
+        }
+        s_retire_pending_voice = 0;
+    }
+    struct trace_snap sn;
+    trace_snapshot(ctx, &sn);
+    for (int i = 0; i < sn.n; i++) {
+        const struct trace_member *m = &sn.m[i];
+        if ((m->word & 0x8001) != 0x8001 || m->nhw <= 0 || m->cls >= 3)
+            continue;
+        uint32_t va = m->voice & 0x03FFFFFFu;
+        int last_hw = *(uint16_t *)(g_apu_ram_ptr + va + m->nhw * 2 + 0xA);
+        uint32_t ctx84 = *(uint32_t *)(g_apu_ram_ptr + ca + 0x84);
+        uint32_t map = last_hw < 0x100 ?
+            *(uint32_t *)(g_apu_ram_ptr + ca + 0x88 + last_hw * 4) : 0;
+        uint32_t flink = *(uint32_t *)(g_apu_ram_ptr + va + 0x4C);
+        int linked = flink != m->voice + 0x4C;
+        int gate = !!(d->regs[NV_PAPU_FETFORCE1] &
+                      NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE);
+        int trapped = (d->regs[NV_PAPU_FECTL] &
+                       NV_PAPU_FECTL_FEMETHMODE) ==
+                      NV_PAPU_FECTL_FEMETHMODE_TRAPPED;
+        if (last_hw >= MCPX_HW_MAX_VOICES || trapped || !gate) {
+            s_retire_blocked++;
+            if (s_retire_log_left > 0) {
+                s_retire_log_left--;
+                fprintf(stderr, "  [RETIRE] blocked why=%s voice=0x%08X "
+                                "cls=%d word=%04X nhw=%d last_hw=%d "
+                                "ctx84=%u map_ok=%d linked=%d gate=%d "
+                                "trapped=%d blocked=%llu\n",
+                        why, m->voice, m->cls, m->word, m->nhw, last_hw,
+                        ctx84, map == m->voice, linked, gate, trapped,
+                        s_retire_blocked);
+                fflush(stderr);
+            }
+            return;
+        }
+        fe_method(d, SE2FE_IDLE_VOICE, (uint32_t)last_hw);
+        s_retire_presented++;
+        s_retire_pending_voice = m->voice;
+        s_retire_pending_word = m->word;
+        s_retire_pending_hw = last_hw;
+        if (s_retire_log_left > 0) {
+            s_retire_log_left--;
+            fprintf(stderr, "  [RETIRE] present why=%s voice=0x%08X "
+                            "cls=%d word=%04X nhw=%d last_hw=%d ctx84=%u "
+                            "map_ok=%d linked=%d gate=%d presented=%llu\n",
+                    why, m->voice, m->cls, m->word, m->nhw, last_hw,
+                    ctx84, map == m->voice, linked, gate,
+                    s_retire_presented);
+            fflush(stderr);
+        }
+        return; /* um trap por ciclo: FEDECPARAM nao sobrescreve */
+    }
 }
 
 /* Hooks do executor de DPC (kernel_bridge.c, weak). Generico: qualquer
@@ -902,17 +1053,21 @@ void mcpx_apu_snd_state_log(void)
             "  [TRACE] dpc_total=%llu traced=%llu ref_left=%llu "
             "armed_budget=%llu members=%llu cls_hist=%llu,%llu,%llu,%llu,%llu "
             "s3_eq1=%llu s3_consumed=%llu word_changed=%llu bad=%llu "
-            "alias=%llu list_post_calls=%llu list_posts=%llu ctx=0x%08X\n",
+            "alias=%llu list_post_calls=%llu list_posts=%llu ctx=0x%08X "
+            "retire_presented=%llu retire_cleared=%llu retire_still=%llu "
+            "retire_blocked=%llu\n",
             s_trace_dpc_total, s_trace_dpc_traced, s_trace_ref_left,
             s_trace_armed_budget, s_trace_members,
             s_trace_cls_hist[0], s_trace_cls_hist[1], s_trace_cls_hist[2],
             s_trace_cls_hist[3], s_trace_cls_hist[4], s_trace_s3_eq1,
             s_trace_s3_consumed, s_trace_word_changed, s_trace_bad,
             s_trace_alias, s_trace_list_post_calls, s_trace_list_posts,
-            s_trace_ctx);
+            s_trace_ctx, s_retire_presented, s_retire_cleared,
+            s_retire_still, s_retire_blocked);
     fflush(stderr);
     if (s_idx3_armed)
         idx3_list_post_maybe("heartbeat");
+    idle_retire_maybe("heartbeat");
 }
 
 /* ============================================================
