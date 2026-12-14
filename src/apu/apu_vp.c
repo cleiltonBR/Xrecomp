@@ -275,10 +275,10 @@ void mcpx_apu_idx3_arm_ondemand(uint32_t cs, uint32_t caller)
     s_idx3_arm_count++;
     s_trace_armed_budget = 12;
     s_idx3_armed = 1;
-    fprintf(stderr, "  [VOICE] idx3 on-demand ARMED arm=%llu cs=0x%08X "
-                    "caller=0x%08X window_ms=%llu max_posts=%llu "
-                    "od_posts=%llu cons3_base=%llu\n",
-            s_idx3_arm_count, cs, caller,
+    fprintf(stderr, "  [VOICE] idx3 on-demand ARMED arm=%llu src=%s "
+                    "cs=0x%08X caller=0x%08X window_ms=%llu "
+                    "max_posts=%llu od_posts=%llu cons3_base=%llu\n",
+            s_idx3_arm_count, cs ? "storm" : "stuck-state", cs, caller,
             (unsigned long long)IDX3_OD_WINDOW_MS,
             (unsigned long long)IDX3_OD_MAX_POSTS,
             s_idx3_od_posts, s_idx3_cons3_base);
@@ -1068,6 +1068,47 @@ void mcpx_apu_snd_state_log(void)
     if (s_idx3_armed)
         idx3_list_post_maybe("heartbeat");
     idle_retire_maybe("heartbeat");
+    /* Diag v15: state-based generic arm. A title stuck WITHOUT a CS
+     * storm (waiting, not polling) never trips the detector, yet the
+     * stuck DSOUND state is directly observable: a list member with
+     * (word&0x8001)==0x8001, cls<3, nhw>0 persisting across two
+     * consecutive heartbeats (~20 s) is the v13/v14 teardown state,
+     * not a transient stop. Arm the same proven mechanisms from the
+     * state itself; cs=caller=0 marks src=stuck-state in the ARMED
+     * line. RECOMP_APU_STATE_ARM=0 disables. */
+    {
+        static int state_arm = -1;
+        static uint32_t stuck_voice;
+        static int stuck_beats;
+        if (state_arm < 0) {
+            const char *e = getenv("RECOMP_APU_STATE_ARM");
+            state_arm = !(e && *e == '0');
+            fprintf(stderr, "  [VOICE] state-arm switch=%d "
+                            "(RECOMP_APU_STATE_ARM=%s, v15 default on)\n",
+                    state_arm, e ? e : "(unset)");
+            fflush(stderr);
+        }
+        if (state_arm && !s_idx3_armed && trace_ctx_valid(s_trace_ctx)) {
+            struct trace_snap sn;
+            uint32_t found = 0;
+            trace_snapshot(s_trace_ctx, &sn);
+            for (int i = 0; i < sn.n; i++) {
+                const struct trace_member *m = &sn.m[i];
+                if ((m->word & 0x8001) == 0x8001 && m->cls < 3 &&
+                    m->nhw > 0) { found = m->voice; break; }
+            }
+            if (found && found == stuck_voice)
+                stuck_beats++;
+            else {
+                stuck_voice = found;
+                stuck_beats = found ? 1 : 0;
+            }
+            if (stuck_beats >= 2) {
+                stuck_beats = 0;
+                mcpx_apu_idx3_arm_ondemand(0, 0);
+            }
+        }
+    }
 }
 
 /* ============================================================

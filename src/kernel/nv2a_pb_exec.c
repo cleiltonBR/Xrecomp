@@ -8598,6 +8598,13 @@ void nv2a_pb_exec_report(void)
              * both candidate pages + the guest GetStatus word). */
             if (mcpx_apu_snd_state_log)
                 mcpx_apu_snd_state_log();
+            /* Diag v15: cutscene-stall snapshot ([CUT] threads/IO/pad). */
+            {
+                extern void xbox_cut_state_log(void)
+                    __attribute__((weak));
+                if (xbox_cut_state_log)
+                    xbox_cut_state_log();
+            }
         }
         last_flips = s_gpu.flips;
         last_ms = now;

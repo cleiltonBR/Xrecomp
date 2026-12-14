@@ -783,6 +783,37 @@ extern RECOMP_TLS uint32_t g_xbox_kernel_caller;
 extern void mcpx_apu_idx3_arm_ondemand(uint32_t cs, uint32_t caller);
 #define CS_STORM_TEARDOWN_CS     0x002F48D8u
 #define CS_STORM_TEARDOWN_CALLER 0x002EBF98u
+/* Diag v15: generic arm. Cleilton reports the mission black screen on
+ * EVERY recompiled title, so the MOH cs/caller pair cannot be the
+ * trigger. The storm calibration is the generic part: >=50k enters of
+ * the SAME CS inside a sustained 1 s window means the title is stuck
+ * polling under that lock (measured teardown spin ~1.4M/s; ordinary
+ * menu/gameplay CS use is orders of magnitude below). Arming only
+ * enables the proven, dosed mechanisms (index-3 list post + idle
+ * retire for members stuck at word&0x8001), which no-op when no
+ * DSOUND member is in that state, so a storm unrelated to audio
+ * costs a few slot writes. RECOMP_APU_GENERIC_ARM=0 restores the
+ * MOH-only cs/caller trigger (kept as fallback). */
+static int cs_storm_generic_arm(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_APU_GENERIC_ARM");
+        on = !(e && *e == '0');
+        fprintf(stderr, "  [CS-STORM] generic-arm switch=%d "
+                        "(RECOMP_APU_GENERIC_ARM=%s, v15 default on)\n",
+                on, e ? e : "(unset)");
+        fflush(stderr);
+    }
+    return on;
+}
+static int cs_storm_should_arm(uint32_t va)
+{
+    if (cs_storm_generic_arm())
+        return 1;
+    return va == CS_STORM_TEARDOWN_CS &&
+           g_xbox_kernel_caller == CS_STORM_TEARDOWN_CALLER;
+}
 
 /* ---- CS storm detector (diagnostic build, logs-compartilhar) -------------
  * A title polling a flag under a critical section enters/leaves the same CS
@@ -878,8 +909,7 @@ static void cs_storm_note(PRTL_CRITICAL_SECTION guest)
     if (!e->storming) {
         e->storming = 1;
         e->last_log_ns = now;
-        if (va == CS_STORM_TEARDOWN_CS &&
-            g_xbox_kernel_caller == CS_STORM_TEARDOWN_CALLER)
+        if (cs_storm_should_arm(va))
             mcpx_apu_idx3_arm_ondemand(va, g_xbox_kernel_caller);
         cs_storm_log("episode", va, rate);
         xbox_guest_backtrace(8);
@@ -887,8 +917,7 @@ static void cs_storm_note(PRTL_CRITICAL_SECTION guest)
     } else if (now - e->last_log_ns >= CS_STORM_SUMMARY_NS) {
         e->last_log_ns = now;
         /* Spin persists: rearm the on-demand IDX3 window (v12). */
-        if (va == CS_STORM_TEARDOWN_CS &&
-            g_xbox_kernel_caller == CS_STORM_TEARDOWN_CALLER)
+        if (cs_storm_should_arm(va))
             mcpx_apu_idx3_arm_ondemand(va, g_xbox_kernel_caller);
         cs_storm_log("summary", va, rate);
     }

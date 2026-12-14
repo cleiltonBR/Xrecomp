@@ -5495,6 +5495,20 @@ static int bridge_io_log_success(volatile LONG *count, int every)
     return InterlockedIncrement(count) <= IO_LOG_FIRST;
 }
 
+static volatile unsigned long long s_cut_reads, s_cut_read_bytes;
+static volatile unsigned long long s_cut_read_fail, s_cut_pending_ret;
+static volatile uint32_t s_cut_last_caller, s_cut_last_want;
+static volatile uint32_t s_cut_last_got, s_cut_last_status;
+static volatile long long s_cut_last_off, s_cut_last_read_us;
+static volatile unsigned long long s_cut_completions, s_cut_comp_event;
+static volatile unsigned long long s_cut_comp_apc_queued;
+static volatile unsigned long long s_cut_comp_apc_inline;
+static volatile unsigned long long s_cut_comp_port;
+static volatile unsigned long long s_cut_comp_failed_sync;
+static volatile unsigned long long s_cut_opens, s_cut_open_fail;
+static volatile uint32_t s_cut_last_open_status;
+static char s_cut_last_open_fail[160];
+
 /* Every guest open -- NtCreateFile, NtOpenFile, IoCreateFile -- comes through
  * here, so this is where each attempt is logged and where the missing-file
  * report (kernel_missing.c) sees it. NtOpenFile and IoCreateFile used to
@@ -5534,7 +5548,12 @@ static NTSTATUS bridge_create_file_impl(
                 gpath[k] = name.Buffer[k];
             gpath[len] = 0;
         }
+        s_cut_opens++;
         if (status) {
+            s_cut_open_fail++;
+            s_cut_last_open_status = status;
+            snprintf(s_cut_last_open_fail, sizeof s_cut_last_open_fail,
+                     "%s", gpath);
             /* Once a path has its "[FILE] missing" line, its later attempts
              * are counted rather than printed: a looping stream re-opens a
              * missing file every loop (97 lines in 100 s on one title). The
@@ -5817,22 +5836,94 @@ static int bridge_io_failed_sync(uint32_t status, int pending)
  * posts a request that names no APC routine but an ApcContext -- XAPI's
  * overlapped ReadFile passes the OVERLAPPED there -- to that object, with
  * the file's key and the request's status and byte count (XBA-114). */
+/* Diag v15: cutscene-stall instrumentation. v14 device verdict: the
+ * mission black screen fell (IDLE_RETIRE), the cutscene started, then
+ * froze static -- 1 draw at 60 fps for ~3 min, no CS storm, no file
+ * activity after asyncstr.rez/loadbar.xsh, font/a.abk opens FAILED.
+ * A wait without spin: async stream never completing, A/V sync, or
+ * skip input never read. Counters only (heartbeat [CUT] line, called
+ * weak from the fps heartbeat in nv2a_pb_exec.c): guest-thread park
+ * snapshot (state/ordinal/ret/kcalls per thread -- where each thread
+ * waits and whether its kernel-call count still moves), file reads
+ * (total/last caller+offset+want/got/status+age), completions
+ * (event/APC queued/APC inline/port post/failed-sync skipped),
+ * failed opens (count + last path/status: fatal vs cosmetic is
+ * decided by whether reads continue after them), async handles and
+ * whether RECOMP_ASYNC_IO is even on, pad reads/buttons seen. */
+static long long bridge_clock_us(void);
+static int bridge_async_io_enabled(void);
+extern void xbox_pad_diag_counters(unsigned long long *reads,
+                                   unsigned long long *ok,
+                                   uint32_t *buttons_or,
+                                   uint32_t *analog_or,
+                                   uint32_t *last_buttons)
+    __attribute__((weak));
+
+void xbox_cut_state_log(void)
+{
+    XboxParkStats st;
+    long long now = bridge_clock_us();
+    unsigned long long pad_reads = 0, pad_ok = 0;
+    uint32_t btn_or = 0, ana_or = 0, btn_last = 0;
+    int i;
+    if (xbox_pad_diag_counters)
+        xbox_pad_diag_counters(&pad_reads, &pad_ok, &btn_or, &ana_or,
+                               &btn_last);
+    fprintf(stderr,
+            "  [CUT] reads=%llu mb=%.1f read_fail=%llu pending_ret=%llu "
+            "last_read from=0x%08X off=%lld want=%u got=%u st=0x%08X "
+            "age_s=%.1f async_io=%d completions=%llu comp_event=%llu "
+            "apc_queued=%llu apc_inline=%llu port=%llu failed_sync=%llu "
+            "opens=%llu open_fail=%llu last_open_fail=%s st=0x%08X "
+            "pad_reads=%llu pad_ok=%llu buttons_or=0x%04X "
+            "analog_or=0x%02X buttons_last=0x%04X\n",
+            s_cut_reads, s_cut_read_bytes / 1048576.0, s_cut_read_fail,
+            s_cut_pending_ret, s_cut_last_caller, s_cut_last_off,
+            s_cut_last_want, s_cut_last_got, s_cut_last_status,
+            s_cut_last_read_us ? (now - s_cut_last_read_us) / 1e6 : -1.0,
+            bridge_async_io_enabled(), s_cut_completions,
+            s_cut_comp_event, s_cut_comp_apc_queued,
+            s_cut_comp_apc_inline, s_cut_comp_port,
+            s_cut_comp_failed_sync, s_cut_opens, s_cut_open_fail,
+            s_cut_last_open_fail[0] ? s_cut_last_open_fail : "-",
+            s_cut_last_open_status, pad_reads, pad_ok, btn_or, ana_or,
+            btn_last);
+    xbox_ParkStatsGet(&st, 0);
+    fprintf(stderr, "  [CUT] threads=%d parked=%d waiting=%d "
+                    "host_waits=%d", st.threads, st.parked, st.waiting,
+            st.host_waits);
+    for (i = 0; i < st.threads && i < XBOX_PARK_MAX_THREADS; i++)
+        fprintf(stderr, " | t%lu st=%d ord=%u ret=0x%08X site=%s "
+                        "kcalls=%llu",
+                st.t[i].tid, st.t[i].state, st.t[i].ordinal,
+                st.t[i].ret_va, xbox_ParkSiteName(st.t[i].site),
+                (unsigned long long)st.t[i].kernel_calls);
+    fprintf(stderr, "\n");
+    fflush(stderr);
+}
+
 static void bridge_complete_file_io(uint32_t file_token, uint32_t event_token,
                                     uint32_t apc_routine, uint32_t apc_context,
                                     uint32_t iostatus, uint32_t status,
                                     uint32_t info, int pending)
 {
+    s_cut_completions++;
     if (event_token) {
         HANDLE ev = bridge_resolve_handle(event_token);
-        if (ev) SetEvent(ev);
+        if (ev) { SetEvent(ev); s_cut_comp_event++; }
     }
-    if (bridge_io_failed_sync(status, pending))
+    if (bridge_io_failed_sync(status, pending)) {
+        s_cut_comp_failed_sync++;
         return;
-    if (!apc_routine && apc_context)
+    }
+    if (!apc_routine && apc_context) {
+        s_cut_comp_port++;
         ks_port_post_for_file(bridge_resolve_handle(file_token), apc_context,
                               status, info);
+    }
     if (apc_routine) {
         if (defer_io_apc() && g_io_apc_count < IO_APC_QUEUE) {
+            s_cut_comp_apc_queued++;
             uint32_t *q = g_io_apc[g_io_apc_count++];
             q[0] = apc_routine; q[1] = apc_context; q[2] = iostatus;
         } else {
@@ -5843,6 +5934,7 @@ static void bridge_complete_file_io(uint32_t file_token, uint32_t event_token,
                                     " on one thread without an alertable wait:"
                                     " the next ones run inline\n", IO_APC_QUEUE);
             }
+            s_cut_comp_apc_inline++;
             deliver_one_apc(apc_routine, apc_context, iostatus);
         }
     }
@@ -6364,6 +6456,16 @@ static void bridge_NtReadFile(void)
     g_eax = (uint32_t)xbox_NtReadFile(handle, NULL, NULL, NULL, &ios,
                 XBOX_TO_NATIVE(buffer_va), length, poff);
     bridge_read_done(t0_us, length, (uint32_t)ios.Information);
+    s_cut_reads++;
+    s_cut_read_bytes += (uint32_t)ios.Information;
+    if (ios.Status)
+        s_cut_read_fail++;
+    s_cut_last_caller = g_xbox_kernel_caller;
+    s_cut_last_off = poff ? (long long)off.QuadPart : -1;
+    s_cut_last_want = length;
+    s_cut_last_got = (uint32_t)ios.Information;
+    s_cut_last_status = (uint32_t)ios.Status;
+    s_cut_last_read_us = bridge_clock_us();
 
     /* What a read actually delivered. A decoder that rejects its input cannot
      * say whether the bytes were wrong or the read was, and the two look
@@ -6416,8 +6518,10 @@ static void bridge_NtReadFile(void)
      *
      * An event or APC alone does not make a read asynchronous: on a
      * synchronous handle the kernel waits and returns the final status. */
-    if (bridge_async_io_enabled() && bridge_handle_is_async(STACK_ARG(0)))
+    if (bridge_async_io_enabled() && bridge_handle_is_async(STACK_ARG(0))) {
+        s_cut_pending_ret++;
         g_eax = STATUS_PENDING;
+    }
 }
 
 /* ── NtWriteFile (ordinal 236, 8 args = 32 bytes) ─────── */

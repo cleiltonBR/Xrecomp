@@ -17,6 +17,33 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Diag v15: pad counters for the [CUT] heartbeat (kernel_bridge.c,
+ * weak). Reads = xbox_InputGetState calls (USB poll + probes), ok =
+ * success returns, buttons_or/analog_or = every digital/analog button
+ * seen pressed since start (Start=0x0010, A=analog[0]), last = most
+ * recent buttons. Separates "skip press never reached the runtime"
+ * from "reached it, guest did not act". */
+static volatile unsigned long long s_pad_reads, s_pad_ok;
+static volatile uint32_t s_pad_buttons_or, s_pad_analog_or, s_pad_last;
+void xbox_pad_diag_counters(unsigned long long *reads,
+                            unsigned long long *ok, uint32_t *buttons_or,
+                            uint32_t *analog_or, uint32_t *last_buttons)
+{
+    *reads = s_pad_reads; *ok = s_pad_ok;
+    *buttons_or = s_pad_buttons_or; *analog_or = s_pad_analog_or;
+    *last_buttons = s_pad_last;
+}
+static void pad_diag_note(const XBOX_INPUT_STATE *pState)
+{
+    int i;
+    s_pad_ok++;
+    s_pad_buttons_or |= pState->Gamepad.wButtons;
+    s_pad_last = pState->Gamepad.wButtons;
+    for (i = 0; i < 8; i++)
+        if (pState->Gamepad.bAnalogButtons[i] > 127)
+            s_pad_analog_or |= 1u << i;
+}
+
 /* Merge the keyboard on top of a pad on port 0 rather than only standing in
  * for a missing one.
  *
@@ -92,7 +119,8 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
             if (mkb_merge(dwPort, pState))
                 g_controller_connected[dwPort] = TRUE;
             if (kb || mkb_enabled())
-                return ERROR_SUCCESS;
+                pad_diag_note(pState);
+    return ERROR_SUCCESS;
         }
         return result;
     }
@@ -529,6 +557,7 @@ int xbox_InputPortName(DWORD dwPort, char *out, int size)
 
 DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
 {
+    s_pad_reads++;
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
         return ERROR_DEVICE_NOT_CONNECTED;
 
@@ -540,10 +569,13 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
         SDL_UnlockJoysticks();
         if (dwPort == 0 && xbox_InputKeyboardPoll(pState)) {
             xbox_InputOverlayMerge(dwPort, pState);
+            pad_diag_note(pState);
             return ERROR_SUCCESS;
         }
-        if (xbox_InputOverlayStandIn(dwPort, pState))
+        if (xbox_InputOverlayStandIn(dwPort, pState)) {
+            pad_diag_note(pState);
             return ERROR_SUCCESS;
+        }
         return ERROR_DEVICE_NOT_CONNECTED;
     }
 
@@ -556,6 +588,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
         if (dwPort == 0)
             keyboard_merge(pState);
         xbox_InputOverlayMerge(dwPort, pState);
+        pad_diag_note(pState);
         return ERROR_SUCCESS;
     }
 
@@ -602,6 +635,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     if (dwPort == 0)
         keyboard_merge(pState);
     xbox_InputOverlayMerge(dwPort, pState);
+    pad_diag_note(pState);
     return ERROR_SUCCESS;
 }
 
