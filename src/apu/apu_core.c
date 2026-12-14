@@ -207,6 +207,39 @@ static int apu_mmio_trace(void)
  * routine never ran and no voice completion ever reached it. */
 static volatile LONG s_irq_line;
 
+/* Diag v10 (logs-compartilhar): consumption-path counters for the MOH EA
+ * mission black screen. v9 refuted the wrong-page hypothesis (dual write
+ * proven, slot_lo=slot_win=1/1) but could not tell whether the guest
+ * DSOUND ISR/DPC runs at all, runs and ignores the notifier slot, or runs
+ * and writes elsewhere. Count, anti-flood (heartbeat readout only, via
+ * mcpx_apu_snd_state_log): ISR entries claimed/declined, ISTS ack writes
+ * by the guest (total + FEV-bit acks), and IRQ delivery outcomes. */
+static volatile unsigned long long s_diag_isr_calls;
+static volatile unsigned long long s_diag_isr_claimed;
+static volatile unsigned long long s_diag_isr_declined;
+static volatile unsigned long long s_diag_ists_acks;
+static volatile unsigned long long s_diag_ists_fev_acks;
+static volatile unsigned long long s_diag_irq_posted;
+static volatile unsigned long long s_diag_irq_held;
+static volatile uint32_t s_diag_isr_routine;
+
+void mcpx_apu_diag_counters(unsigned long long *isr, unsigned long long *claimed,
+                            unsigned long long *declined,
+                            unsigned long long *acks,
+                            unsigned long long *fev_acks,
+                            unsigned long long *posted,
+                            unsigned long long *held, uint32_t *routine)
+{
+    *isr = s_diag_isr_calls;
+    *claimed = s_diag_isr_claimed;
+    *declined = s_diag_isr_declined;
+    *acks = s_diag_ists_acks;
+    *fev_acks = s_diag_ists_fev_acks;
+    *posted = s_diag_irq_posted;
+    *held = s_diag_irq_held;
+    *routine = s_diag_isr_routine;
+}
+
 /* FETINTSTS is not derived from FECTL here. It is latched once, where the
  * front end traps (fe_method), and an ISTS write clears it like any other
  * status bit.
@@ -291,7 +324,13 @@ static int apu_call_isr(void)
     g_esp -= 4; *(uint32_t *)(g_apu_ram_ptr + g_esp) = context;
     g_esp -= 4; *(uint32_t *)(g_apu_ram_ptr + g_esp) = kint;
     g_esp -= 4; *(uint32_t *)(g_apu_ram_ptr + g_esp) = 0xDEADBEEFu;
+    s_diag_isr_calls++;
+    s_diag_isr_routine = routine;
     { int _irql = xbox_IrqlEnterInterrupt(16); fn(); xbox_IrqlLeaveInterrupt(_irql); }
+    if (g_eax & 1)
+        s_diag_isr_claimed++;
+    else
+        s_diag_isr_declined++;
     {
         static unsigned n;
         if (n++ < 3) {
@@ -352,6 +391,7 @@ static void apu_deliver_irq(MCPXAPUState *d)
     if (xbox_IrqSafePointsOn()) {
         how = xbox_IrqPost(XBOX_IRQ_APU);
         if (how == XBOX_IRQ_POSTED) {
+            s_diag_irq_posted++;
             qemu_mutex_lock(&d->lock);
             return;
         }
@@ -360,6 +400,7 @@ static void apu_deliver_irq(MCPXAPUState *d)
          * raised IRQL, which is when the single-CPU console could not have
          * taken the interrupt, then delivered anyway. */
         if (xbox_IrqlBlocksInterrupts() && ++held_off <= 50) {
+            s_diag_irq_held++;
             qemu_mutex_lock(&d->lock);
             return;
         }
@@ -370,6 +411,7 @@ static void apu_deliver_irq(MCPXAPUState *d)
          * holder. */
         how = xbox_DispatchGateTryEnter() ? XBOX_IRQ_GATED : XBOX_IRQ_UNGATED;
         if (how == XBOX_IRQ_UNGATED && ++held_off <= 50) {
+            s_diag_irq_held++;
             qemu_mutex_lock(&d->lock);
             return;
         }
@@ -444,6 +486,9 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
         d->sample_count = val;
         break;
     case NV_PAPU_ISTS:
+        s_diag_ists_acks++;
+        if ((uint32_t)val & NV_PAPU_ISTS_FEVINTSTS)
+            s_diag_ists_fev_acks++;
         qatomic_and(&d->regs[NV_PAPU_ISTS], ~(uint32_t)val);
         update_irq(d);
         qemu_cond_broadcast(&d->cond);

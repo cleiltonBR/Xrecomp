@@ -3373,6 +3373,68 @@ static volatile LONG s_dpc_now_tid;
  * own DPC every time this moves. */
 static volatile LONG s_dpc_overlaps;
 
+/* Diag v10 (logs-compartilhar): DPC consumption-path trace for the MOH EA
+ * mission black screen. The guest DSOUND ISR should queue its DPC
+ * (routine 0x2EEF5A, ctx+0x4c8) on FEV; the DPC walks the voice lists
+ * calling vtable+0x18 per voice. v9 proved the loop notifier is visible
+ * on both candidate pages and still unconsumed, without proving whether
+ * the DPC is queued, refused as already-queued, or runs. Count per
+ * routine VA: queue attempts accepted / already-queued / queue-full and
+ * executions. Bounded table, heartbeat readout only
+ * (xbox_dpc_trace_log, called from the APU [SND] sample), registrations
+ * logged once. Anti-flood by design. */
+#define DPC_TRACE_MAX 16
+static struct {
+    uint32_t routine;
+    uint32_t context;
+    volatile unsigned long long queued;
+    volatile unsigned long long already;
+    volatile unsigned long long full;
+    volatile unsigned long long executed;
+    volatile unsigned long long no_dispatch;
+} s_dpc_trace[DPC_TRACE_MAX];
+static volatile LONG s_dpc_trace_count;
+
+static int dpc_trace_slot(uint32_t routine, uint32_t context, int create)
+{
+    LONG n = s_dpc_trace_count;
+    if (n > DPC_TRACE_MAX)
+        n = DPC_TRACE_MAX;
+    for (LONG i = 0; i < n; i++)
+        if (s_dpc_trace[i].routine == routine &&
+            s_dpc_trace[i].context == context)
+            return (int)i;
+    if (!create || !routine)
+        return -1;
+    LONG i = InterlockedIncrement(&s_dpc_trace_count) - 1;
+    if (i >= DPC_TRACE_MAX)
+        return -1;
+    s_dpc_trace[i].context = context;
+    s_dpc_trace[i].routine = routine;
+    return (int)i;
+}
+
+void xbox_dpc_trace_log(void)
+{
+    LONG n = s_dpc_trace_count;
+    if (n > DPC_TRACE_MAX)
+        n = DPC_TRACE_MAX;
+    for (LONG i = 0; i < n; i++) {
+        if (!s_dpc_trace[i].routine)
+            continue;
+        if (!s_dpc_trace[i].queued && !s_dpc_trace[i].already &&
+            !s_dpc_trace[i].executed)
+            continue;
+        fprintf(stderr,
+                "  [DPC] routine=0x%08X ctx=0x%08X queued=%llu already=%llu full=%llu executed=%llu nodisp=%llu\n",
+                s_dpc_trace[i].routine, s_dpc_trace[i].context,
+                s_dpc_trace[i].queued, s_dpc_trace[i].already,
+                s_dpc_trace[i].full, s_dpc_trace[i].executed,
+                s_dpc_trace[i].no_dispatch);
+    }
+    fflush(stderr);
+}
+
 int xbox_DpcRunning(uint32_t *routine, unsigned long *ms)
 {
     uint32_t r = s_dpc_now_routine;
@@ -3408,10 +3470,18 @@ static int kernel_run_dpc_call(uint32_t dpc_va, uint32_t routine, uint32_t conte
     if (!fn) fn = recomp_lookup_manual(routine);
     if (!fn) fn = xbox_InterpResolve(routine, 'r', 0);
     if (!fn) {
+        int _s = dpc_trace_slot(routine, context, 1);
+        if (_s >= 0)
+            s_dpc_trace[_s].no_dispatch++;
         fprintf(stderr, "  [KERNEL] DPC routine 0x%08X not in dispatch\n",
                 routine);
         fflush(stderr);
         return 0;
+    }
+    {
+        int _s = dpc_trace_slot(routine, context, 1);
+        if (_s >= 0)
+            s_dpc_trace[_s].executed++;
     }
 
     BRIDGE_MEM32(dpc_va + 20) = arg1;
@@ -3630,6 +3700,18 @@ int xbox_DpcQueue(uint32_t dpc, uint32_t arg1, uint32_t arg2)
     dpc_lock();
     result = dpc_enqueue_locked(dpc, arg1, arg2);
     LeaveCriticalSection(&g_dpc_lock);
+    {
+        int _s = dpc_trace_slot(BRIDGE_MEM32(dpc + 12),
+                                BRIDGE_MEM32(dpc + 16), 1);
+        if (_s >= 0) {
+            if (result > 0)
+                s_dpc_trace[_s].queued++;
+            else if (result == 0)
+                s_dpc_trace[_s].already++;
+            else
+                s_dpc_trace[_s].full++;
+        }
+    }
     return dpc_enqueued(result, dpc);
 }
 
@@ -4415,6 +4497,9 @@ static void bridge_KeInitializeDpc(void)
     BRIDGE_MEM16(dpc_va + 0) = 0x13;   /* Type */
     BRIDGE_MEM32(dpc_va + 12) = routine; /* DeferredRoutine */
     BRIDGE_MEM32(dpc_va + 16) = context; /* DeferredContext */
+    if (dpc_trace_slot(routine, context, 1) >= 0)
+        fprintf(stderr, "  [DPC] init dpc=0x%08X routine=0x%08X ctx=0x%08X\n",
+                dpc_va, routine, context);
     g_eax = 0;
 }
 

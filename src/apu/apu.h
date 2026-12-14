@@ -39,6 +39,14 @@ unsigned long long mcpx_apu_loop_notify_count(void);
 /* Diag v8: wraps suppressed by coalescing + [SND] consumption sample. */
 unsigned long long mcpx_apu_loop_coalesced_count(void);
 void mcpx_apu_snd_state_log(void);
+/* Diag v10: ISR/ISTS/IRQ consumption-path counters (apu_core.c). */
+void mcpx_apu_diag_counters(unsigned long long *isr,
+                            unsigned long long *claimed,
+                            unsigned long long *declined,
+                            unsigned long long *acks,
+                            unsigned long long *fev_acks,
+                            unsigned long long *posted,
+                            unsigned long long *held, uint32_t *routine);
 
 /* Play a 440Hz test tone through the APU pipeline to verify audio output.
  * Directly programs a voice without going through DirectSound. */
