@@ -147,6 +147,24 @@ static volatile unsigned long long s_loop_notify_total;
  * alias. That separates: valid stuck at 1 on the written page + 0 on the
  * other = wrong page; valid cleared but word unchanged = DPC/vtable+0x18
  * ran without retiring the buffer; word changed = consumption works. */
+/* Diag v9 (logs-compartilhar): the v8 device test proved the dosed
+ * notifier lands only on the contiguous-window page (slot_lo=0/0,
+ * slot_win=1/1 on every looping voice) and the mission stayed black --
+ * strong suspicion the guest DSOUND lib reads the notifier slot through
+ * the low page and never sees it. mcpx_apu_phys picks the window here
+ * because the contiguous allocator handed out that page
+ * (xbox_ContiguousPageMap) before the image/RAM cases; whether that
+ * heuristic is wrong in general (other titles rely on it) is not
+ * provable from this title alone, so instead of changing the heuristic
+ * globally this build writes the loop notifier slot (valid/status
+ * bytes only, looping voices only) to BOTH candidate pages. If the
+ * mission loads, it was the wrong page; the [SND] slot_lo/slot_win
+ * readout then also shows which page the guest consumes (valid
+ * cleared). Risk, bounded: the low page at that offset may be other
+ * guest data, so two bytes of it get overwritten per dosed post --
+ * accepted for a diagnostic build, gated by
+ * RECOMP_APU_LOOP_NOTIFY_DUAL (default on, =0 restores v8). */
+static int s_loop_dual = -1;
 static int s_loop_coalesce = -1;
 static uint64_t s_loop_last_post_ms[MCPX_HW_MAX_VOICES];
 static uint8_t s_loop_pending[MCPX_HW_MAX_VOICES];
@@ -183,11 +201,14 @@ static void voice_loop_wrap_notify(MCPXAPUState *d, uint32_t v)
     if (s_loop_notify < 0) {
         const char *e = getenv("RECOMP_APU_LOOP_NOTIFY");
         const char *c = getenv("RECOMP_APU_LOOP_COALESCE");
+        const char *du = getenv("RECOMP_APU_LOOP_NOTIFY_DUAL");
         s_loop_notify = !(e && *e == '0');
         s_loop_coalesce = !(c && *c == '0');
-        VOICE_WATCH("loop-notify switch=%d (RECOMP_APU_LOOP_NOTIFY=%s, default on) coalesce=%d (RECOMP_APU_LOOP_COALESCE=%s, default on)",
+        s_loop_dual = !(du && *du == '0');
+        VOICE_WATCH("loop-notify switch=%d (RECOMP_APU_LOOP_NOTIFY=%s, default on) coalesce=%d (RECOMP_APU_LOOP_COALESCE=%s, default on) dual=%d (RECOMP_APU_LOOP_NOTIFY_DUAL=%s, default on, v9 both-pages)",
                     s_loop_notify, e ? e : "(unset)",
-                    s_loop_coalesce, c ? c : "(unset)");
+                    s_loop_coalesce, c ? c : "(unset)",
+                    s_loop_dual, du ? du : "(unset)");
     }
     if (!s_loop_notify)
         return;
@@ -195,9 +216,18 @@ static void voice_loop_wrap_notify(MCPXAPUState *d, uint32_t v)
     s_loop_seen[v] = 1;
     uint32_t wraps = ++s_loop_wraps[v];
     if (s_loop_coalesce && s_loop_pending[v]) {
-        /* Valid byte at slot+14, status at slot+15 (set_notify_status_ex). */
-        uint8_t valid = ldub_phys(address_space_memory,
-                                  loop_slot_base(d, v) + 14);
+        /* Valid byte at slot+14, status at slot+15 (set_notify_status_ex).
+         * Diag v9: with the dual write both pages carry valid=1 after a
+         * post, so consumption is either page's valid byte cleared. */
+        uint8_t valid;
+        if (s_loop_dual && g_apu_ram_ptr) {
+            uint32_t a = (uint32_t)loop_slot_base(d, v) & 0x03FFFFFFu;
+            valid = (g_apu_ram_ptr + a)[14] &&
+                    (g_apu_ram_ptr + 0x80000000u + a)[14];
+        } else {
+            valid = ldub_phys(address_space_memory,
+                              loop_slot_base(d, v) + 14);
+        }
         uint64_t now = loop_now_ms();
         if (valid && now - s_loop_last_post_ms[v] < 100) {
             s_loop_coalesced_total++;
@@ -210,6 +240,15 @@ static void voice_loop_wrap_notify(MCPXAPUState *d, uint32_t v)
     hwaddr off = set_notify_status_ex(d, v, MCPX_HW_NOTIFIER_SSLA_DONE,
                                       NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS,
                                       false);
+    if (s_loop_dual && g_apu_ram_ptr) {
+        /* Diag v9: same slot bytes on both candidate pages (see the
+         * s_loop_dual comment). Looping voices only, slot+14/+15 only. */
+        uint32_t a = (uint32_t)loop_slot_base(d, v) & 0x03FFFFFFu;
+        uint8_t *lo = g_apu_ram_ptr + a;
+        uint8_t *win = g_apu_ram_ptr + 0x80000000u + a;
+        lo[15] = win[15] = NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS;
+        lo[14] = win[14] = 1;
+    }
     if ((wraps & (wraps - 1)) == 0)
         VOICE_WATCH("loop-wrap notify v=%u wraps=%u fenaddr=0x%08X off=0x%08X class=%s coalesced=%llu",
                     v, wraps, (unsigned)d->regs[NV_PAPU_FENADDR],
@@ -233,25 +272,52 @@ void mcpx_apu_snd_state_log(void)
         any |= s_loop_seen[v];
     if (!any)
         return;
+    /* Diag v9: the v8 chain sample was invalid (word=0xFFFF, implausible
+     * moh_voice) -- some link was read from the wrong candidate page, so
+     * it proved nothing about the DPC. The disasm chain itself is
+     * confirmed (sub_00196467 teardown -> GetStatus thunk -> sub_002EC640
+     * voice=MEM32(obj+0x20) -> sub_002F15BD word=MEM16(voice+0x12), obj
+     * = MEM32(0x5239B8)); what is unproven is which storage page each
+     * link lives on in this runtime. Sample both pages at every link:
+     * obj from the global (lo) and its window alias (objw), the obj
+     * vtable from each obj page (vt/vtw -- the real one points into the
+     * DSOUND section 0x2EBD40-0x2F513C, validating the obj page), voice
+     * from each obj page (v_lo/v_win), and the word from each voice page
+     * (w_<voicepage>_<wordpage>). The chain whose vtable lands in the
+     * DSOUND section and whose word is plausible (not 0xFFFF) is the
+     * exact word GetStatus reads. Invalid links print voice=0. */
     uint32_t obj = *(uint32_t *)(g_apu_ram_ptr + 0x5239B8);
-    uint32_t voice = 0;
-    int word = -1, word_alias = -1;
+    uint32_t objw = *(uint32_t *)(g_apu_ram_ptr + 0x80000000u + 0x5239B8);
+    uint32_t vt = 0, vtw = 0, v_lo = 0, v_win = 0;
+    int w_ll = -1, w_lw = -1, w_wl = -1, w_ww = -1;
     if (snd_ptr_sane(obj)) {
-        voice = *(uint32_t *)(g_apu_ram_ptr + obj + 0x20);
-        if (snd_ptr_sane(voice)) {
-            word = *(uint16_t *)(g_apu_ram_ptr + voice + 0x12);
-            uint32_t alias = voice < 0x04000000
-                                 ? voice + 0x80000000u
-                                 : voice - 0x80000000u;
-            word_alias = *(uint16_t *)(g_apu_ram_ptr + alias + 0x12);
+        uint32_t a = obj & 0x03FFFFFFu;
+        vt = *(uint32_t *)(g_apu_ram_ptr + a);
+        vtw = *(uint32_t *)(g_apu_ram_ptr + 0x80000000u + a);
+        v_lo = *(uint32_t *)(g_apu_ram_ptr + a + 0x20);
+        v_win = *(uint32_t *)(g_apu_ram_ptr + 0x80000000u + a + 0x20);
+        if (snd_ptr_sane(v_lo)) {
+            uint32_t va = v_lo & 0x03FFFFFFu;
+            w_ll = *(uint16_t *)(g_apu_ram_ptr + va + 0x12);
+            w_lw = *(uint16_t *)(g_apu_ram_ptr + 0x80000000u + va + 0x12);
+        } else {
+            v_lo = 0;
+        }
+        if (snd_ptr_sane(v_win)) {
+            uint32_t va = v_win & 0x03FFFFFFu;
+            w_wl = *(uint16_t *)(g_apu_ram_ptr + va + 0x12);
+            w_ww = *(uint16_t *)(g_apu_ram_ptr + 0x80000000u + va + 0x12);
+        } else {
+            v_win = 0;
         }
     }
     fprintf(stderr,
-            "  [SND] ists=0x%02X fen=0x%08X coalesced=%llu moh_obj=0x%08X moh_voice=0x%08X word=0x%04X word_alias=0x%04X",
+            "  [SND] ists=0x%02X fen=0x%08X coalesced=%llu dual=%d moh_obj=0x%08X objw=0x%08X vt=0x%08X vtw=0x%08X v_lo=0x%08X w_ll=0x%04X w_lw=0x%04X v_win=0x%08X w_wl=0x%04X w_ww=0x%04X",
             (unsigned)(d->regs[NV_PAPU_ISTS] & 0xFF),
             (unsigned)d->regs[NV_PAPU_FENADDR],
-            s_loop_coalesced_total, obj, voice,
-            word & 0xFFFF, word_alias & 0xFFFF);
+            s_loop_coalesced_total, s_loop_dual, obj, objw, vt, vtw,
+            v_lo, w_ll & 0xFFFF, w_lw & 0xFFFF,
+            v_win, w_wl & 0xFFFF, w_ww & 0xFFFF);
     int shown = 0;
     for (uint32_t v = 0; v < MCPX_HW_MAX_VOICES && shown < 8; v++) {
         if (!s_loop_seen[v])

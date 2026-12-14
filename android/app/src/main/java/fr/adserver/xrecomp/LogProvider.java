@@ -109,7 +109,7 @@ public class LogProvider extends ContentProvider {
               .append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL).append('\n');
         readme.append("# bundled ").append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
                 java.util.Locale.ROOT).format(new java.util.Date())).append('\n');
-        readme.append("# diag switches: RECOMP_WAIT_LOG=1, RECOMP_KERNEL_LOG_BUDGET=2000, RECOMP_APU_TRACE=1, RECOMP_APU_LOOP_NOTIFY=1 (native default on, =0 disables), RECOMP_APU_LOOP_COALESCE=1 (native default on, =0 disables; v8 dosagem + [SND] consumo), RECOMP_GUEST_CPUS=all (ShellActivity defaults)\n");
+        readme.append("# diag switches: RECOMP_WAIT_LOG=1, RECOMP_KERNEL_LOG_BUDGET=2000, RECOMP_APU_TRACE=1, RECOMP_APU_LOOP_NOTIFY=1 (native default on, =0 disables), RECOMP_APU_LOOP_COALESCE=1 (native default on, =0 disables; v8 dosagem + [SND] consumo), RECOMP_APU_LOOP_NOTIFY_DUAL=1 (native default on, =0 disables; v9 notifier nas duas paginas + word chain), RECOMP_GUEST_CPUS=all (ShellActivity defaults)\n");
         readme.append("# current-session.log: uid logcat tail dumped at bundle time (newest session, running or not)\n");
         readme.append("# last-game.log: ").append(dumped ? "fresh exit-info dump" : "rotated copy kept (fresh dump unavailable)").append('\n');
         if (!haveLast)
