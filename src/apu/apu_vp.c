@@ -205,6 +205,78 @@ static uint8_t s_loop_last3_lo[MCPX_HW_MAX_VOICES];
 static uint8_t s_loop_last3_win[MCPX_HW_MAX_VOICES];
 static volatile unsigned long long s_loop_consumed3_lo[MCPX_HW_MAX_VOICES];
 static volatile unsigned long long s_loop_consumed3_win[MCPX_HW_MAX_VOICES];
+/* Diag v12: IDX3 on demand. The v11 device test proved index 3 is the
+ * slot the guest reads (v67 cons3_win=1, word 0x0101 PLAYING cleared for
+ * the first time) BUT posting it from boot retires voices early: the
+ * title froze at the EA logo (flips 137, loop_notify=7), same as the
+ * MOH port's VOICE_OFF Lote G. Right notice, wrong moment. So v12 makes
+ * unconditional IDX3 opt-in (RECOMP_APU_LOOP_NOTIFY_IDX3=1 reproduces
+ * v11; unset/=0 posts nothing at boot/menu, identical to v10) and arms
+ * index-3 posting only when the CS-storm detector sees the teardown
+ * spin itself (cs=0x002F48D8 caller=0x002EBF98, >=50k enters inside a
+ * 1 s window sustained -- normal CS use never reaches that rate, so
+ * the trigger cannot fire during ordinary gameplay/menu). While armed,
+ * wraps post index 3 dual-page at the existing dosed cadence. Disarm
+ * on first observed cons3 consumption, a 5 s window, or 64 on-demand
+ * posts, whichever first; if the spin persists the CS-STORM summary
+ * (~10 s) rearms. RECOMP_APU_LOOP_NOTIFY_IDX3_ONDEMAND=0 disables the
+ * trigger. Arm runs on the guest thread (kernel_rtl.c), posting on the
+ * APU thread: plain volatile state, no locks in the hot path. */
+#define IDX3_OD_WINDOW_MS 5000ull
+#define IDX3_OD_MAX_POSTS 64ull
+static int s_loop_idx3_ondemand = -1;
+static volatile int s_idx3_armed;
+static volatile uint64_t s_idx3_deadline_ms;
+static volatile unsigned long long s_idx3_od_posts;        /* total */
+static volatile unsigned long long s_idx3_od_posts_window; /* since arm */
+static volatile unsigned long long s_idx3_arm_count;
+static volatile unsigned long long s_idx3_cons3_base;      /* at arm */
+static volatile int s_idx3_ever_posted; /* keep sampling cons3 after disarm */
+
+static uint64_t loop_now_ms(void);
+
+static unsigned long long idx3_cons3_total(void)
+{
+    unsigned long long t = 0;
+    for (uint32_t v = 0; v < MCPX_HW_MAX_VOICES; v++)
+        t += s_loop_consumed3_lo[v] + s_loop_consumed3_win[v];
+    return t;
+}
+
+static void idx3_disarm(const char *reason)
+{
+    s_idx3_armed = 0;
+    fprintf(stderr, "  [VOICE] idx3 on-demand DISARMED reason=%s "
+                    "posts_window=%llu od_posts=%llu arms=%llu cons3=%llu\n",
+            reason, s_idx3_od_posts_window, s_idx3_od_posts,
+            s_idx3_arm_count, idx3_cons3_total());
+    fflush(stderr);
+}
+
+/* Called from the guest thread by the CS-storm detector (kernel_rtl.c)
+ * on episode and on each ~10 s summary while the teardown spin lasts. */
+void mcpx_apu_idx3_arm_ondemand(uint32_t cs, uint32_t caller)
+{
+    if (s_loop_idx3_ondemand < 0) {
+        const char *od = getenv("RECOMP_APU_LOOP_NOTIFY_IDX3_ONDEMAND");
+        s_loop_idx3_ondemand = !(od && *od == '0');
+    }
+    if (!s_loop_idx3_ondemand)
+        return;
+    s_idx3_cons3_base = idx3_cons3_total();
+    s_idx3_od_posts_window = 0;
+    s_idx3_deadline_ms = loop_now_ms() + IDX3_OD_WINDOW_MS;
+    s_idx3_arm_count++;
+    s_idx3_armed = 1;
+    fprintf(stderr, "  [VOICE] idx3 on-demand ARMED arm=%llu cs=0x%08X "
+                    "caller=0x%08X window_ms=%llu max_posts=%llu "
+                    "od_posts=%llu cons3_base=%llu\n",
+            s_idx3_arm_count, cs, caller,
+            (unsigned long long)IDX3_OD_WINDOW_MS,
+            (unsigned long long)IDX3_OD_MAX_POSTS,
+            s_idx3_od_posts, s_idx3_cons3_base);
+    fflush(stderr);
+}
 /* Diag v11: FEV idle-voice event presentation. Disasm: the primary
  * voice-end channel is not the slot -- ISR reads ISTS, on FEV reads
  * FEDECMETH/FEDECPARAM; event 0x8000 (SE2FE_IDLE_VOICE) with hw index
@@ -251,15 +323,21 @@ static void voice_loop_wrap_notify(MCPXAPUState *d, uint32_t v)
         const char *c = getenv("RECOMP_APU_LOOP_COALESCE");
         const char *du = getenv("RECOMP_APU_LOOP_NOTIFY_DUAL");
         const char *i3 = getenv("RECOMP_APU_LOOP_NOTIFY_IDX3");
+        const char *od = getenv("RECOMP_APU_LOOP_NOTIFY_IDX3_ONDEMAND");
         s_loop_notify = !(e && *e == '0');
         s_loop_coalesce = !(c && *c == '0');
         s_loop_dual = !(du && *du == '0');
-        s_loop_idx3 = !(i3 && *i3 == '0');
-        VOICE_WATCH("loop-notify switch=%d (RECOMP_APU_LOOP_NOTIFY=%s, default on) coalesce=%d (RECOMP_APU_LOOP_COALESCE=%s, default on) dual=%d (RECOMP_APU_LOOP_NOTIFY_DUAL=%s, default on, v9 both-pages) idx3=%d (RECOMP_APU_LOOP_NOTIFY_IDX3=%s, default on, v11 guest slot index 3)",
+        /* v12: unconditional IDX3 is opt-in (=1 reproduces v11, which
+         * froze at the EA logo); default is on-demand only. */
+        s_loop_idx3 = (i3 && *i3 && *i3 != '0');
+        if (s_loop_idx3_ondemand < 0)
+            s_loop_idx3_ondemand = !(od && *od == '0');
+        VOICE_WATCH("loop-notify switch=%d (RECOMP_APU_LOOP_NOTIFY=%s, default on) coalesce=%d (RECOMP_APU_LOOP_COALESCE=%s, default on) dual=%d (RECOMP_APU_LOOP_NOTIFY_DUAL=%s, default on, v9 both-pages) idx3=%d (RECOMP_APU_LOOP_NOTIFY_IDX3=%s, v12 opt-in only, =1 reproduces v11) idx3_ondemand=%d (RECOMP_APU_LOOP_NOTIFY_IDX3_ONDEMAND=%s, default on, v12 arm on teardown CS spin)",
                     s_loop_notify, e ? e : "(unset)",
                     s_loop_coalesce, c ? c : "(unset)",
                     s_loop_dual, du ? du : "(unset)",
-                    s_loop_idx3, i3 ? i3 : "(unset)");
+                    s_loop_idx3, i3 ? i3 : "(unset)",
+                    s_loop_idx3_ondemand, od ? od : "(unset)");
     }
     if (!s_loop_notify)
         return;
@@ -276,7 +354,7 @@ static void voice_loop_wrap_notify(MCPXAPUState *d, uint32_t v)
             s_loop_consumed_win[v]++;
         s_loop_last_valid_lo[v] = vlo;
         s_loop_last_valid_win[v] = vwin;
-        if (s_loop_idx3 > 0) {
+        if (s_loop_idx3 > 0 || s_idx3_ever_posted) {
             uint32_t a3 = (uint32_t)loop_slot_base_idx(d, v, 3) & 0x03FFFFFFu;
             uint8_t v3lo = (g_apu_ram_ptr + a3)[15] == 1;
             uint8_t v3win = (g_apu_ram_ptr + 0x80000000u + a3)[15] == 1;
@@ -287,6 +365,12 @@ static void voice_loop_wrap_notify(MCPXAPUState *d, uint32_t v)
             s_loop_last3_lo[v] = v3lo;
             s_loop_last3_win[v] = v3win;
         }
+    }
+    if (s_idx3_armed) {
+        if (idx3_cons3_total() > s_idx3_cons3_base)
+            idx3_disarm("consumed");
+        else if (loop_now_ms() > s_idx3_deadline_ms)
+            idx3_disarm("timeout");
     }
     if (s_loop_coalesce && s_loop_pending[v]) {
         /* Valid byte at slot+14, status at slot+15 (set_notify_status_ex).
@@ -326,9 +410,16 @@ static void voice_loop_wrap_notify(MCPXAPUState *d, uint32_t v)
         s_loop_last_valid_lo[v] = 1;
         s_loop_last_valid_win[v] = 1;
     }
-    if (s_loop_idx3 > 0) {
-        /* Diag v11: also post notifier index 3, the slot the guest done
-         * method actually reads (see s_loop_idx3 comment). */
+    if (s_loop_idx3 > 0 || s_idx3_armed) {
+        /* Diag v11/v12: also post notifier index 3, the slot the guest
+         * done method actually reads (see s_loop_idx3 comment). v12:
+         * only when opted in unconditionally or armed on demand by the
+         * teardown-spin detector -- never at boot/menu by default. */
+        s_idx3_ever_posted = 1;
+        if (s_idx3_armed) {
+            s_idx3_od_posts++;
+            s_idx3_od_posts_window++;
+        }
         (void)set_notify_status_ex(d, v, 3,
                                    NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS,
                                    false);
@@ -341,6 +432,8 @@ static void voice_loop_wrap_notify(MCPXAPUState *d, uint32_t v)
             s_loop_last3_lo[v] = 1;
             s_loop_last3_win[v] = 1;
         }
+        if (s_idx3_armed && s_idx3_od_posts_window >= IDX3_OD_MAX_POSTS)
+            idx3_disarm("maxposts");
     }
     s_loop_posts[v]++;
     if ((wraps & (wraps - 1)) == 0)
@@ -415,12 +508,13 @@ void mcpx_apu_snd_state_log(void)
         }
     }
     fprintf(stderr,
-            "  [SND] ists=0x%02X fen=0x%08X coalesced=%llu dual=%d moh_obj=0x%08X base=0x%08X vt=0x%08X voice=0x%08X vvt=0x%08X word=0x%04X word_win=0x%04X cls=%d nhw=%d slots=0x%08X slotb=%d slotb_win=%d ctx=0x%08X pend_b8=0x%X pend_c0=0x%X",
+            "  [SND] ists=0x%02X fen=0x%08X coalesced=%llu dual=%d moh_obj=0x%08X base=0x%08X vt=0x%08X voice=0x%08X vvt=0x%08X word=0x%04X word_win=0x%04X cls=%d nhw=%d slots=0x%08X slotb=%d slotb_win=%d ctx=0x%08X pend_b8=0x%X pend_c0=0x%X idx3_armed=%d idx3_od_posts=%llu idx3_arms=%llu",
             (unsigned)(d->regs[NV_PAPU_ISTS] & 0xFF),
             (unsigned)d->regs[NV_PAPU_FENADDR],
             s_loop_coalesced_total, s_loop_dual, obj, base, vt, voice, vvt,
             word & 0xFFFF, word_win & 0xFFFF, cls, nhw, slots, slotb,
-            slotb_win, ctx, pend_b8, pend_c0);
+            slotb_win, ctx, pend_b8, pend_c0, s_idx3_armed,
+            s_idx3_od_posts, s_idx3_arm_count);
     int shown = 0;
     for (uint32_t v = 0; v < MCPX_HW_MAX_VOICES && shown < 8; v++) {
         if (!s_loop_seen[v])

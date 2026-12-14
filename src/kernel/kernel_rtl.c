@@ -771,6 +771,19 @@ static void crt_lock_trace(const char *what, PRTL_CRITICAL_SECTION guest)
 
 extern RECOMP_TLS uint32_t g_xbox_kernel_caller;
 
+/* Diag v12 (apu_vp.c, declared in apu.h): arm on-demand index-3 loop
+ * notifier posting when the detector below sees the MOH EA audio
+ * teardown spin. Calibration: cs_storm_note only fires past 50k enters
+ * inside a sustained 1 s window on the SAME CS -- ordinary critical
+ * section use (even a busy menu) is orders of magnitude below that, so
+ * matching cs+caller here means the title is already stuck polling
+ * GetStatus, not playing normally. That is exactly the moment v11
+ * proved the index-3 notice is consumed; posting it earlier (from
+ * boot) froze the EA logo. */
+extern void mcpx_apu_idx3_arm_ondemand(uint32_t cs, uint32_t caller);
+#define CS_STORM_TEARDOWN_CS     0x002F48D8u
+#define CS_STORM_TEARDOWN_CALLER 0x002EBF98u
+
 /* ---- CS storm detector (diagnostic build, logs-compartilhar) -------------
  * A title polling a flag under a critical section enters/leaves the same CS
  * millions of times a second (measured: ~1.4M/s on a mission load that never
@@ -865,11 +878,18 @@ static void cs_storm_note(PRTL_CRITICAL_SECTION guest)
     if (!e->storming) {
         e->storming = 1;
         e->last_log_ns = now;
+        if (va == CS_STORM_TEARDOWN_CS &&
+            g_xbox_kernel_caller == CS_STORM_TEARDOWN_CALLER)
+            mcpx_apu_idx3_arm_ondemand(va, g_xbox_kernel_caller);
         cs_storm_log("episode", va, rate);
         xbox_guest_backtrace(8);
         fflush(stderr);
     } else if (now - e->last_log_ns >= CS_STORM_SUMMARY_NS) {
         e->last_log_ns = now;
+        /* Spin persists: rearm the on-demand IDX3 window (v12). */
+        if (va == CS_STORM_TEARDOWN_CS &&
+            g_xbox_kernel_caller == CS_STORM_TEARDOWN_CALLER)
+            mcpx_apu_idx3_arm_ondemand(va, g_xbox_kernel_caller);
         cs_storm_log("summary", va, rate);
     }
     e->win_ns = now;

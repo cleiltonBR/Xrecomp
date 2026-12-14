@@ -39,6 +39,11 @@ unsigned long long mcpx_apu_loop_notify_count(void);
 /* Diag v8: wraps suppressed by coalescing + [SND] consumption sample. */
 unsigned long long mcpx_apu_loop_coalesced_count(void);
 void mcpx_apu_snd_state_log(void);
+/* Diag v12: arm on-demand index-3 loop notifier posting (apu_vp.c).
+ * Called by the CS-storm detector (kernel_rtl.c) when the MOH EA audio
+ * teardown spin is detected; posts then happen on the APU thread and
+ * disarm on consumption, a 5 s window, or 64 posts. */
+void mcpx_apu_idx3_arm_ondemand(uint32_t cs, uint32_t caller);
 /* Diag v10: ISR/ISTS/IRQ consumption-path counters (apu_core.c). */
 void mcpx_apu_diag_counters(unsigned long long *isr,
                             unsigned long long *claimed,
