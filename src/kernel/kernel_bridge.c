@@ -3513,7 +3513,18 @@ static int kernel_run_dpc_call(uint32_t dpc_va, uint32_t routine, uint32_t conte
         InterlockedExchange(&s_dpc_now_since, (LONG)GetTickCount());
         InterlockedExchange(&s_dpc_now_tid, tid);
         s_dpc_now_routine = routine;
-        { int _irql = xbox_IrqlEnterInterrupt(2); fn(); xbox_IrqlLeaveInterrupt(_irql); }
+        {   /* Diag v13: snapshot das listas DSOUND antes/depois do DPC
+             * (apu_vp.c, weak; orcamentos anti-flood la). Generico. */
+            extern void mcpx_apu_dpc_trace_begin(uint32_t, uint32_t)
+                __attribute__((weak));
+            extern void mcpx_apu_dpc_trace_end(uint32_t, uint32_t)
+                __attribute__((weak));
+            if (mcpx_apu_dpc_trace_begin)
+                mcpx_apu_dpc_trace_begin(routine, context);
+            int _irql = xbox_IrqlEnterInterrupt(2); fn(); xbox_IrqlLeaveInterrupt(_irql);
+            if (mcpx_apu_dpc_trace_end)
+                mcpx_apu_dpc_trace_end(routine, context);
+        }
         if (InterlockedCompareExchange(&s_dpc_now_tid, 0, 0) == tid) {
             s_dpc_now_routine = prev_routine;
             InterlockedExchange(&s_dpc_now_since, prev_since);

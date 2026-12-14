@@ -232,6 +232,10 @@ static volatile unsigned long long s_idx3_od_posts_window; /* since arm */
 static volatile unsigned long long s_idx3_arm_count;
 static volatile unsigned long long s_idx3_cons3_base;      /* at arm */
 static volatile int s_idx3_ever_posted; /* keep sampling cons3 after disarm */
+/* Diag v13: DPC done-method trace + list-member slot3 post (below,
+ * after snd_ptr_sane). Prototypes here: arm/wrap paths call into it. */
+static void idx3_list_post_maybe(const char *why);
+static volatile unsigned long long s_trace_armed_budget; /* reset on arm */
 
 static uint64_t loop_now_ms(void);
 
@@ -267,6 +271,7 @@ void mcpx_apu_idx3_arm_ondemand(uint32_t cs, uint32_t caller)
     s_idx3_od_posts_window = 0;
     s_idx3_deadline_ms = loop_now_ms() + IDX3_OD_WINDOW_MS;
     s_idx3_arm_count++;
+    s_trace_armed_budget = 12;
     s_idx3_armed = 1;
     fprintf(stderr, "  [VOICE] idx3 on-demand ARMED arm=%llu cs=0x%08X "
                     "caller=0x%08X window_ms=%llu max_posts=%llu "
@@ -276,6 +281,7 @@ void mcpx_apu_idx3_arm_ondemand(uint32_t cs, uint32_t caller)
             (unsigned long long)IDX3_OD_MAX_POSTS,
             s_idx3_od_posts, s_idx3_cons3_base);
     fflush(stderr);
+    idx3_list_post_maybe("arm");
 }
 /* Diag v11: FEV idle-voice event presentation. Disasm: the primary
  * voice-end channel is not the slot -- ISR reads ISTS, on FEV reads
@@ -372,6 +378,8 @@ static void voice_loop_wrap_notify(MCPXAPUState *d, uint32_t v)
         else if (loop_now_ms() > s_idx3_deadline_ms)
             idx3_disarm("timeout");
     }
+    if (s_idx3_armed)
+        idx3_list_post_maybe("wrap");
     if (s_loop_coalesce && s_loop_pending[v]) {
         /* Valid byte at slot+14, status at slot+15 (set_notify_status_ex).
          * Diag v9: with the dual write both pages carry valid=1 after a
@@ -447,6 +455,259 @@ static int snd_ptr_sane(uint32_t p)
 {
     return (p >= 0x10000 && p < 0x04000000) ||
            (p >= 0x80000000u && p < 0x84000000u);
+}
+
+
+/* ============================================================
+ * Diag v13 (logs-compartilhar): trace do metodo done (vtable+0x18)
+ * na janela armada vs consumo no boot + entrada BAD da L488.
+ *
+ * Veredito v12: armou no teardown, 4 posts, cons3=0, word PLAYING
+ * nunca limpa; DPC rodou +4 e ignorou o slot idx3; [LIST] L488 n=2
+ * BAD. Leitura do codigo nomeia a condicao candidata: os posts idx3
+ * so saem de voice_loop_wrap_notify(), ou seja, nas vozes HW que dao
+ * wrap (os loops de silencio 64-67). O buffer do teardown possui as
+ * HW 224-226 (paradas/idle, sem wrap), logo o slot3 que o metodo
+ * done le (slots+0x3F, slots=MEM32(voice+0x68)) nunca e escrito
+ * nessa janela: o DPC visita o membro, le s3 != 1 e sai sem
+ * consumir. No boot (v11) havia wraps e consumo em v67.
+ *
+ * Instrumentacao generica (sem enderecos do titulo): hooks fracos
+ * no executor de DPC (kernel_bridge.c) chamam begin/end aqui; o
+ * contexto do DPC e validado como ctx do DSOUND pelas 4 cabecas de
+ * lista (layout da lib DSOUND do Xbox, igual p/ qualquer titulo).
+ * Snapshot das listas antes/depois de cada execucao dentro do
+ * orcamento (boot ref: 10 linhas; janela armada: 12/arm) com diff
+ * de cls/word/s3 por membro; contadores sempre no heartbeat
+ * [TRACE]. Mecanismo atras de switch (RECOMP_APU_IDX3_LIST_POST,
+ * default on, =0 desliga): enquanto armado, escreve slot3=1 (dual
+ * page, bytes +0x3E/+0x3F) direto nos membros das listas -- o
+ * mesmo byte que o retire do guest escreve -- dosado a 500 ms.
+ * Generico: vale p/ qualquer titulo DSOUND preso no spin; o
+ * gatilho cs/caller segue sendo instrumento de diagnostico.
+ * ============================================================ */
+#define TRACE_MAX_MEMBERS 64
+struct trace_member {
+    uint32_t voice, slots;
+    int list, cls, word, s3_lo, s3_win, nhw;
+};
+struct trace_snap {
+    int n, bad, alias_end;
+    uint32_t bad_node, bad_prev;
+    int list_n[4], list_bad[4];
+    struct trace_member m[TRACE_MAX_MEMBERS];
+};
+static const struct { uint32_t head, node; } s_trace_lists[4] = {
+    { 0x488, 0x4C }, { 0x490, 0x4C }, { 0x498, 0x4C }, { 0x4A0, 0x54 },
+};
+static volatile uint32_t s_trace_ctx;      /* ultimo ctx DSOUND validado */
+static volatile unsigned long long s_trace_ref_left = 10;
+static volatile unsigned long long s_trace_dpc_total, s_trace_dpc_traced;
+static volatile unsigned long long s_trace_members, s_trace_cls_hist[5];
+static volatile unsigned long long s_trace_s3_eq1, s_trace_s3_consumed;
+static volatile unsigned long long s_trace_word_changed, s_trace_bad;
+static volatile unsigned long long s_trace_alias, s_trace_list_posts;
+static volatile unsigned long long s_trace_list_post_calls;
+static int s_list_post_switch = -1;
+static uint64_t s_list_post_last_ms;
+static struct trace_snap s_trace_pre;
+static int s_trace_pre_valid;
+static uint32_t s_trace_pre_routine;
+static int s_trace_pre_armed;
+
+static int trace_ctx_valid(uint32_t ctx)
+{
+    if (!g_apu_ram_ptr || !snd_ptr_sane(ctx))
+        return 0;
+    uint32_t ca = ctx & 0x03FFFFFFu;
+    for (int li = 0; li < 4; li++) {
+        uint32_t head = ctx + s_trace_lists[li].head;
+        uint32_t flink = *(uint32_t *)(g_apu_ram_ptr + ca + s_trace_lists[li].head);
+        uint32_t blink = *(uint32_t *)(g_apu_ram_ptr + ca + s_trace_lists[li].head + 4);
+        int fl_ok = flink == head || (flink ^ 0x80000000u) == head ||
+                    snd_ptr_sane(flink);
+        int bl_ok = blink == head || (blink ^ 0x80000000u) == head ||
+                    snd_ptr_sane(blink);
+        if (!fl_ok || !bl_ok)
+            return 0;
+    }
+    return 1;
+}
+
+static void trace_snapshot(uint32_t ctx, struct trace_snap *sn)
+{
+    memset(sn, 0, sizeof(*sn));
+    uint32_t ca = ctx & 0x03FFFFFFu;
+    for (int li = 0; li < 4; li++) {
+        uint32_t head = ctx + s_trace_lists[li].head;
+        uint32_t node = *(uint32_t *)(g_apu_ram_ptr + ca + s_trace_lists[li].head);
+        uint32_t prev = head;
+        int count = 0;
+        while (node != head && count < 64) {
+            if ((node ^ 0x80000000u) == head) { sn->alias_end++; break; }
+            if (!snd_ptr_sane(node) || node < s_trace_lists[li].node) {
+                sn->bad++; sn->list_bad[li] = 1;
+                sn->bad_node = node; sn->bad_prev = prev;
+                break;
+            }
+            uint32_t objv = node - s_trace_lists[li].node;
+            uint32_t oa = objv & 0x03FFFFFFu;
+            if (sn->n < TRACE_MAX_MEMBERS) {
+                struct trace_member *m = &sn->m[sn->n++];
+                m->voice = objv; m->list = li;
+                m->cls = g_apu_ram_ptr[oa + 0x65];
+                m->nhw = g_apu_ram_ptr[oa + 0x64];
+                m->word = *(uint16_t *)(g_apu_ram_ptr + oa + 0x12);
+                m->slots = *(uint32_t *)(g_apu_ram_ptr + oa + 0x68);
+                m->s3_lo = m->s3_win = -1;
+                if (snd_ptr_sane(m->slots)) {
+                    uint32_t sa = m->slots & 0x03FFFFFFu;
+                    m->s3_lo = g_apu_ram_ptr[sa + 0x3F];
+                    m->s3_win = g_apu_ram_ptr[0x80000000u + sa + 0x3F];
+                }
+            }
+            prev = node;
+            node = *(uint32_t *)(g_apu_ram_ptr + (node & 0x03FFFFFFu));
+            count++;
+        }
+        sn->list_n[li] = count;
+    }
+}
+
+static const struct trace_member *trace_find(const struct trace_snap *sn,
+                                             uint32_t voice)
+{
+    for (int i = 0; i < sn->n; i++)
+        if (sn->m[i].voice == voice)
+            return &sn->m[i];
+    return NULL;
+}
+
+/* Mecanismo v13 (switch): slot3=1 nos membros das listas, armado. */
+static void idx3_list_post_maybe(const char *why)
+{
+    if (s_list_post_switch < 0) {
+        const char *e = getenv("RECOMP_APU_IDX3_LIST_POST");
+        s_list_post_switch = !(e && *e == '0');
+        fprintf(stderr, "  [VOICE] idx3 list-post switch=%d "
+                        "(RECOMP_APU_IDX3_LIST_POST=%s, v13 default on)\n",
+                s_list_post_switch, e ? e : "(unset)");
+        fflush(stderr);
+    }
+    if (!s_list_post_switch || !s_idx3_armed || !g_apu_ram_ptr)
+        return;
+    uint32_t ctx = s_trace_ctx;
+    if (!trace_ctx_valid(ctx))
+        return;
+    uint64_t now = loop_now_ms();
+    if (now - s_list_post_last_ms < 500)
+        return;
+    s_list_post_last_ms = now;
+    struct trace_snap sn;
+    trace_snapshot(ctx, &sn);
+    int posted = 0;
+    for (int i = 0; i < sn.n; i++) {
+        const struct trace_member *m = &sn.m[i];
+        if (!snd_ptr_sane(m->slots))
+            continue;
+        if (m->s3_lo == 1 && m->s3_win == 1)
+            continue;
+        uint32_t sa = m->slots & 0x03FFFFFFu;
+        g_apu_ram_ptr[sa + 0x3E] = 1;
+        g_apu_ram_ptr[sa + 0x3F] = 1;
+        g_apu_ram_ptr[0x80000000u + sa + 0x3E] = 1;
+        g_apu_ram_ptr[0x80000000u + sa + 0x3F] = 1;
+        posted++;
+    }
+    s_trace_list_posts += posted;
+    s_trace_list_post_calls++;
+    s_idx3_ever_posted = 1;
+    if (s_trace_list_post_calls <= 8 || posted > 0)
+        fprintf(stderr, "  [VOICE] idx3 list-post why=%s ctx=0x%08X "
+                        "members=%d posted=%d bad=%d total_posts=%llu\n",
+                why, ctx, sn.n, posted, sn.bad, s_trace_list_posts);
+    fflush(stderr);
+}
+
+/* Hooks do executor de DPC (kernel_bridge.c, weak). Generico: qualquer
+ * DPC cujo contexto valide como ctx DSOUND; orcamentos anti-flood. */
+void mcpx_apu_dpc_trace_begin(uint32_t routine, uint32_t context)
+{
+    s_trace_pre_valid = 0;
+    if (!g_apu_ram_ptr)
+        return;
+    s_trace_dpc_total++;
+    if (!trace_ctx_valid(context))
+        return;
+    s_trace_ctx = context;
+    int armed = s_idx3_armed;
+    if (!armed && s_trace_ref_left == 0)
+        return;
+    if (armed && s_trace_armed_budget == 0)
+        return;
+    trace_snapshot(context, &s_trace_pre);
+    s_trace_pre_routine = routine;
+    s_trace_pre_armed = armed;
+    s_trace_pre_valid = 1;
+}
+
+void mcpx_apu_dpc_trace_end(uint32_t routine, uint32_t context)
+{
+    if (!s_trace_pre_valid || routine != s_trace_pre_routine)
+        return;
+    s_trace_pre_valid = 0;
+    struct trace_snap post;
+    trace_snapshot(context, &post);
+    if (s_trace_pre_armed) {
+        if (s_trace_armed_budget > 0)
+            s_trace_armed_budget--;
+    } else if (s_trace_ref_left > 0) {
+        s_trace_ref_left--;
+    }
+    s_trace_dpc_traced++;
+    s_trace_bad += post.bad;
+    s_trace_alias += post.alias_end;
+    fprintf(stderr, "  [DONE] %s routine=0x%08X ctx=0x%08X "
+                    "L488 n=%d%s L490 n=%d%s L498 n=%d%s L4A0 n=%d%s",
+            s_trace_pre_armed ? "armed" : "boot-ref", routine, context,
+            s_trace_pre.list_n[0], s_trace_pre.list_bad[0] ? " BAD" : "",
+            s_trace_pre.list_n[1], s_trace_pre.list_bad[1] ? " BAD" : "",
+            s_trace_pre.list_n[2], s_trace_pre.list_bad[2] ? " BAD" : "",
+            s_trace_pre.list_n[3], s_trace_pre.list_bad[3] ? " BAD" : "");
+    if (s_trace_pre.bad)
+        fprintf(stderr, " bad_node=0x%08X bad_prev=0x%08X",
+                s_trace_pre.bad_node, s_trace_pre.bad_prev);
+    for (int i = 0; i < s_trace_pre.n && i < 10; i++) {
+        const struct trace_member *a = &s_trace_pre.m[i];
+        const struct trace_member *b = trace_find(&post, a->voice);
+        s_trace_members++;
+        s_trace_cls_hist[a->cls < 4 ? a->cls : 4]++;
+        if (a->s3_win == 1 || a->s3_lo == 1)
+            s_trace_s3_eq1++;
+        fprintf(stderr, " | L%X %08X cls=%d nhw=%d w=%04X s3=%d/%d",
+                s_trace_lists[a->list].head, a->voice, a->cls, a->nhw,
+                a->word, a->s3_lo, a->s3_win);
+        if (!b) {
+            fprintf(stderr, " ->GONE");
+        } else if (b->word != a->word || b->cls != a->cls ||
+                   b->s3_lo != a->s3_lo || b->s3_win != a->s3_win) {
+            fprintf(stderr, " ->cls=%d w=%04X s3=%d/%d",
+                    b->cls, b->word, b->s3_lo, b->s3_win);
+            if (b->word != a->word)
+                s_trace_word_changed++;
+            if ((a->s3_win == 1 && b->s3_win == 0x80) ||
+                (a->s3_lo == 1 && b->s3_lo == 0x80))
+                s_trace_s3_consumed++;
+        } else {
+            fprintf(stderr, " ->same");
+        }
+    }
+    fprintf(stderr, " post_n=%d post_bad=%d\n", post.n, post.bad);
+    fflush(stderr);
+    /* Post logo apos o DPC: se o metodo acabou de ignorar s3 != 1,
+     * o proximo DPC encontra o slot escrito (dosagem interna). */
+    if (s_idx3_armed)
+        idx3_list_post_maybe("dpc-end");
 }
 
 void mcpx_apu_snd_state_log(void)
@@ -572,10 +833,14 @@ void mcpx_apu_snd_state_log(void)
         for (int li = 0; li < 4; li++) {
             uint32_t head = ctx + lists[li].head;
             uint32_t node = *(uint32_t *)(g_apu_ram_ptr + ca + lists[li].head);
-            int count = 0, shown_m = 0, member = 0, bad = 0;
+            int count = 0, shown_m = 0, member = 0, bad = 0, alias = 0;
+            uint32_t bad_node = 0, prev_node = head;
             fprintf(stderr, " | L%X:", lists[li].head);
             while (node != head && count < 64) {
-                if (!snd_ptr_sane(node)) { bad = 1; break; }
+                if ((node ^ 0x80000000u) == head) { alias = 1; break; }
+                if (!snd_ptr_sane(node) || node < lists[li].node) {
+                    bad = 1; bad_node = node; break;
+                }
                 uint32_t objv = node - lists[li].node;
                 uint32_t oa = objv & 0x03FFFFFFu;
                 if (objv == voice)
@@ -586,11 +851,26 @@ void mcpx_apu_snd_state_log(void)
                             *(uint16_t *)(g_apu_ram_ptr + oa + 0x12));
                     shown_m++;
                 }
+                prev_node = node;
                 node = *(uint32_t *)(g_apu_ram_ptr + (node & 0x03FFFFFFu));
                 count++;
             }
             fprintf(stderr, " n=%d%s teardown_in=%d", count,
-                    bad ? " BAD" : (count == 64 ? " CAP" : ""), member);
+                    bad ? " BAD" : alias ? " ALIAS-END" :
+                    (count == 64 ? " CAP" : ""), member);
+            if (bad) {
+                uint32_t pa = prev_node & 0x03FFFFFFu;
+                fprintf(stderr,
+                        " bad_node=0x%08X prev=0x%08X prev_flink_lo=0x%08X "
+                        "prev_flink_win=0x%08X prev_blink_lo=0x%08X "
+                        "prev_blink_win=0x%08X head=0x%08X",
+                        bad_node, prev_node,
+                        *(uint32_t *)(g_apu_ram_ptr + pa),
+                        *(uint32_t *)(g_apu_ram_ptr + 0x80000000u + pa),
+                        *(uint32_t *)(g_apu_ram_ptr + pa + 4),
+                        *(uint32_t *)(g_apu_ram_ptr + 0x80000000u + pa + 4),
+                        head);
+            }
         }
         fputc('\n', stderr);
     }
@@ -618,7 +898,21 @@ void mcpx_apu_snd_state_log(void)
         if (xbox_dpc_trace_log)
             xbox_dpc_trace_log();
     }
+    fprintf(stderr,
+            "  [TRACE] dpc_total=%llu traced=%llu ref_left=%llu "
+            "armed_budget=%llu members=%llu cls_hist=%llu,%llu,%llu,%llu,%llu "
+            "s3_eq1=%llu s3_consumed=%llu word_changed=%llu bad=%llu "
+            "alias=%llu list_post_calls=%llu list_posts=%llu ctx=0x%08X\n",
+            s_trace_dpc_total, s_trace_dpc_traced, s_trace_ref_left,
+            s_trace_armed_budget, s_trace_members,
+            s_trace_cls_hist[0], s_trace_cls_hist[1], s_trace_cls_hist[2],
+            s_trace_cls_hist[3], s_trace_cls_hist[4], s_trace_s3_eq1,
+            s_trace_s3_consumed, s_trace_word_changed, s_trace_bad,
+            s_trace_alias, s_trace_list_post_calls, s_trace_list_posts,
+            s_trace_ctx);
     fflush(stderr);
+    if (s_idx3_armed)
+        idx3_list_post_maybe("heartbeat");
 }
 
 /* ============================================================

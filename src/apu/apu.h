@@ -44,6 +44,8 @@ void mcpx_apu_snd_state_log(void);
  * teardown spin is detected; posts then happen on the APU thread and
  * disarm on consumption, a 5 s window, or 64 posts. */
 void mcpx_apu_idx3_arm_ondemand(uint32_t cs, uint32_t caller);
+void mcpx_apu_dpc_trace_begin(uint32_t routine, uint32_t context);
+void mcpx_apu_dpc_trace_end(uint32_t routine, uint32_t context);
 /* Diag v10: ISR/ISTS/IRQ consumption-path counters (apu_core.c). */
 void mcpx_apu_diag_counters(unsigned long long *isr,
                             unsigned long long *claimed,
