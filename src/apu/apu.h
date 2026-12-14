@@ -36,6 +36,9 @@ int apu_env_on(const char *name);
  * RECOMP_APU_LOOP_NOTIFY switch never fired; >0 with the title still
  * polling GetStatus means the guest lib did not consume the completion. */
 unsigned long long mcpx_apu_loop_notify_count(void);
+/* Diag v8: wraps suppressed by coalescing + [SND] consumption sample. */
+unsigned long long mcpx_apu_loop_coalesced_count(void);
+void mcpx_apu_snd_state_log(void);
 
 /* Play a 440Hz test tone through the APU pipeline to verify audio output.
  * Directly programs a voice without going through DirectSound. */

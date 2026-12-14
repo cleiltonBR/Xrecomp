@@ -22,6 +22,7 @@
 #include "apu_state.h"
 #include "apu.h"
 #include "fpconv.h"
+#include <time.h> /* diag v8: loop-notify coalescing clock */
 
 /* #define DEBUG_MCPX */
 
@@ -124,30 +125,153 @@ static int s_loop_notify = -1;
 static uint32_t s_loop_wraps[MCPX_HW_MAX_VOICES];
 static volatile unsigned long long s_loop_notify_total;
 
+/* Diag v8 (logs-compartilhar): the v7 device test proved the notifier
+ * fires but the guest DSOUND lib never consumes it -- loop_notify stormed
+ * at ~6000/s (52k by the first heartbeat, 536k total), the mission stayed
+ * black and [CS-STORM] was unchanged, exactly like the MOH port's Lotes
+ * H/I. Coalesce like the port's Lote I: post a new notifier for a voice
+ * only once the previous slot's valid byte has been cleared by the guest
+ * (consumed) or ~100 ms have passed, whichever comes first. The first
+ * wrap of a voice always posts. RECOMP_APU_LOOP_COALESCE=0 restores the
+ * v7 every-wrap behaviour. Expected rate if never consumed: <=10/s/voice.
+ *
+ * mcpx_apu_snd_state_log() (called from the fps heartbeat) samples the
+ * consumption state, the port Lote J LOOPWATCH equivalent: per looping
+ * voice the notifier slot valid/status bytes on BOTH candidate pages
+ * (low RAM and the 0x80000000 contiguous window -- mcpx_apu_phys picks
+ * one heuristically, and a wrong pick means the guest reads a page we
+ * never write), the HW voice par_state/fmt words, ISTS/FENADDR, and --
+ * diag-only, sanity-checked -- the MOH EA teardown word itself:
+ * obj=MEM32(0x5239B8), voice=MEM32(obj+0x20), word=MEM16(voice+0x12),
+ * the exact word sub_002F15BD (GetStatus) reads, plus its window/low
+ * alias. That separates: valid stuck at 1 on the written page + 0 on the
+ * other = wrong page; valid cleared but word unchanged = DPC/vtable+0x18
+ * ran without retiring the buffer; word changed = consumption works. */
+static int s_loop_coalesce = -1;
+static uint64_t s_loop_last_post_ms[MCPX_HW_MAX_VOICES];
+static uint8_t s_loop_pending[MCPX_HW_MAX_VOICES];
+static uint8_t s_loop_seen[MCPX_HW_MAX_VOICES];
+static volatile unsigned long long s_loop_coalesced_total;
+static MCPXAPUState *s_loop_d;
+
 unsigned long long mcpx_apu_loop_notify_count(void)
 {
     return s_loop_notify_total;
+}
+
+unsigned long long mcpx_apu_loop_coalesced_count(void)
+{
+    return s_loop_coalesced_total;
+}
+
+static uint64_t loop_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
+static hwaddr loop_slot_base(MCPXAPUState *d, uint32_t v)
+{
+    return d->regs[NV_PAPU_FENADDR] +
+           16 * (MCPX_HW_NOTIFIER_BASE_OFFSET +
+                 v * MCPX_HW_NOTIFIER_COUNT + MCPX_HW_NOTIFIER_SSLA_DONE);
 }
 
 static void voice_loop_wrap_notify(MCPXAPUState *d, uint32_t v)
 {
     if (s_loop_notify < 0) {
         const char *e = getenv("RECOMP_APU_LOOP_NOTIFY");
+        const char *c = getenv("RECOMP_APU_LOOP_COALESCE");
         s_loop_notify = !(e && *e == '0');
-        VOICE_WATCH("loop-notify switch=%d (RECOMP_APU_LOOP_NOTIFY=%s, default on)",
-                    s_loop_notify, e ? e : "(unset)");
+        s_loop_coalesce = !(c && *c == '0');
+        VOICE_WATCH("loop-notify switch=%d (RECOMP_APU_LOOP_NOTIFY=%s, default on) coalesce=%d (RECOMP_APU_LOOP_COALESCE=%s, default on)",
+                    s_loop_notify, e ? e : "(unset)",
+                    s_loop_coalesce, c ? c : "(unset)");
     }
     if (!s_loop_notify)
         return;
+    s_loop_d = d;
+    s_loop_seen[v] = 1;
     uint32_t wraps = ++s_loop_wraps[v];
+    if (s_loop_coalesce && s_loop_pending[v]) {
+        /* Valid byte at slot+14, status at slot+15 (set_notify_status_ex). */
+        uint8_t valid = ldub_phys(address_space_memory,
+                                  loop_slot_base(d, v) + 14);
+        uint64_t now = loop_now_ms();
+        if (valid && now - s_loop_last_post_ms[v] < 100) {
+            s_loop_coalesced_total++;
+            return;
+        }
+    }
+    s_loop_pending[v] = 1;
+    s_loop_last_post_ms[v] = loop_now_ms();
     s_loop_notify_total++;
     hwaddr off = set_notify_status_ex(d, v, MCPX_HW_NOTIFIER_SSLA_DONE,
                                       NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS,
                                       false);
     if ((wraps & (wraps - 1)) == 0)
-        VOICE_WATCH("loop-wrap notify v=%u wraps=%u fenaddr=0x%08X off=0x%08X class=%s",
+        VOICE_WATCH("loop-wrap notify v=%u wraps=%u fenaddr=0x%08X off=0x%08X class=%s coalesced=%llu",
                     v, wraps, (unsigned)d->regs[NV_PAPU_FENADDR],
-                    (unsigned)off, mcpx_apu_phys_class(off));
+                    (unsigned)off, mcpx_apu_phys_class(off),
+                    s_loop_coalesced_total);
+}
+
+static int snd_ptr_sane(uint32_t p)
+{
+    return (p >= 0x10000 && p < 0x04000000) ||
+           (p >= 0x80000000u && p < 0x84000000u);
+}
+
+void mcpx_apu_snd_state_log(void)
+{
+    MCPXAPUState *d = s_loop_d;
+    if (!d || !g_apu_ram_ptr)
+        return;
+    int any = 0;
+    for (uint32_t v = 0; v < MCPX_HW_MAX_VOICES; v++)
+        any |= s_loop_seen[v];
+    if (!any)
+        return;
+    uint32_t obj = *(uint32_t *)(g_apu_ram_ptr + 0x5239B8);
+    uint32_t voice = 0;
+    int word = -1, word_alias = -1;
+    if (snd_ptr_sane(obj)) {
+        voice = *(uint32_t *)(g_apu_ram_ptr + obj + 0x20);
+        if (snd_ptr_sane(voice)) {
+            word = *(uint16_t *)(g_apu_ram_ptr + voice + 0x12);
+            uint32_t alias = voice < 0x04000000
+                                 ? voice + 0x80000000u
+                                 : voice - 0x80000000u;
+            word_alias = *(uint16_t *)(g_apu_ram_ptr + alias + 0x12);
+        }
+    }
+    fprintf(stderr,
+            "  [SND] ists=0x%02X fen=0x%08X coalesced=%llu moh_obj=0x%08X moh_voice=0x%08X word=0x%04X word_alias=0x%04X",
+            (unsigned)(d->regs[NV_PAPU_ISTS] & 0xFF),
+            (unsigned)d->regs[NV_PAPU_FENADDR],
+            s_loop_coalesced_total, obj, voice,
+            word & 0xFFFF, word_alias & 0xFFFF);
+    int shown = 0;
+    for (uint32_t v = 0; v < MCPX_HW_MAX_VOICES && shown < 8; v++) {
+        if (!s_loop_seen[v])
+            continue;
+        shown++;
+        uint32_t a = (uint32_t)loop_slot_base(d, v) & 0x03FFFFFFu;
+        const uint8_t *lo = g_apu_ram_ptr + a;
+        const uint8_t *win = g_apu_ram_ptr + 0x80000000u + a;
+        hwaddr vs = d->regs[NV_PAPU_VPVADDR] + v * NV_PAVS_SIZE;
+        fprintf(stderr,
+                " | v%u slot_lo=%u/%u slot_win=%u/%u par=0x%08X fmt=0x%08X wraps=%u",
+                v, lo[14], lo[15], win[14], win[15],
+                (unsigned)ldl_le_phys(address_space_memory,
+                                      vs + NV_PAVS_VOICE_PAR_STATE),
+                (unsigned)ldl_le_phys(address_space_memory,
+                                      vs + NV_PAVS_VOICE_CFG_FMT),
+                s_loop_wraps[v]);
+    }
+    fputc('\n', stderr);
+    fflush(stderr);
 }
 
 /* ============================================================
