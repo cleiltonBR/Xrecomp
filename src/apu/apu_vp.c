@@ -186,6 +186,34 @@ static volatile unsigned long long s_loop_still_valid[MCPX_HW_MAX_VOICES];
 static volatile unsigned long long s_loop_posts[MCPX_HW_MAX_VOICES];
 static volatile unsigned long long s_loop_coalesced_total;
 static MCPXAPUState *s_loop_d;
+/* Diag v11: slot esperado vs escrito. v10 [SND]: fen=0x00AC0000,
+ * slots=0x80AC3820, nhw=3. slots offset 0xAC3820 == FENADDR slot base of
+ * HW voice 224 (16*(2+224*4)=0x3820), so the teardown voice owns HW
+ * voices 224-226 (not the 64-67 silent loops) and its slot array starts
+ * at notifier index 0 of v224. The guest done method (vtable+0x18,
+ * 0x2F16DE) checks slot index 3 (sub_002EF238 push 3: byte
+ * slots+3*16+15 == 1, ack 0x80) -- but this runtime posts
+ * MCPX_HW_NOTIFIER_SSLA_DONE == index 0. Hence slotb=0 / slotb_win=128
+ * (stale ack) and zero consumption: we write index 0, the guest reads
+ * index 3. Experiment, gated RECOMP_APU_LOOP_NOTIFY_IDX3 (default on):
+ * also post notifier index 3 (dual page, same dosed cadence) and count
+ * its consumption per page. If the mission loads, the index was the
+ * cause; [LIST] sampling in mcpx_apu_snd_state_log() separately proves
+ * whether the teardown voice is on the DPC-walked lists. */
+static int s_loop_idx3 = -1;
+static uint8_t s_loop_last3_lo[MCPX_HW_MAX_VOICES];
+static uint8_t s_loop_last3_win[MCPX_HW_MAX_VOICES];
+static volatile unsigned long long s_loop_consumed3_lo[MCPX_HW_MAX_VOICES];
+static volatile unsigned long long s_loop_consumed3_win[MCPX_HW_MAX_VOICES];
+/* Diag v11: FEV idle-voice event presentation. Disasm: the primary
+ * voice-end channel is not the slot -- ISR reads ISTS, on FEV reads
+ * FEDECMETH/FEDECPARAM; event 0x8000 (SE2FE_IDLE_VOICE) with hw index
+ * routes to sub_002EEA7F -> retire sub_002EFF93, which unlinks the
+ * voice, sets cls=0xFF and itself writes slot3=1 + queues the DPC.
+ * Count idle detections in vp_frame vs traps actually presented
+ * (FETFORCE1 gate) per voice, sampled in [SND]. */
+static volatile unsigned long long s_idle_seen[MCPX_HW_MAX_VOICES];
+static volatile unsigned long long s_idle_trapped[MCPX_HW_MAX_VOICES];
 
 unsigned long long mcpx_apu_loop_notify_count(void)
 {
@@ -204,11 +232,16 @@ static uint64_t loop_now_ms(void)
     return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
 }
 
-static hwaddr loop_slot_base(MCPXAPUState *d, uint32_t v)
+static hwaddr loop_slot_base_idx(MCPXAPUState *d, uint32_t v, int idx)
 {
     return d->regs[NV_PAPU_FENADDR] +
            16 * (MCPX_HW_NOTIFIER_BASE_OFFSET +
-                 v * MCPX_HW_NOTIFIER_COUNT + MCPX_HW_NOTIFIER_SSLA_DONE);
+                 v * MCPX_HW_NOTIFIER_COUNT + idx);
+}
+
+static hwaddr loop_slot_base(MCPXAPUState *d, uint32_t v)
+{
+    return loop_slot_base_idx(d, v, MCPX_HW_NOTIFIER_SSLA_DONE);
 }
 
 static void voice_loop_wrap_notify(MCPXAPUState *d, uint32_t v)
@@ -217,13 +250,16 @@ static void voice_loop_wrap_notify(MCPXAPUState *d, uint32_t v)
         const char *e = getenv("RECOMP_APU_LOOP_NOTIFY");
         const char *c = getenv("RECOMP_APU_LOOP_COALESCE");
         const char *du = getenv("RECOMP_APU_LOOP_NOTIFY_DUAL");
+        const char *i3 = getenv("RECOMP_APU_LOOP_NOTIFY_IDX3");
         s_loop_notify = !(e && *e == '0');
         s_loop_coalesce = !(c && *c == '0');
         s_loop_dual = !(du && *du == '0');
-        VOICE_WATCH("loop-notify switch=%d (RECOMP_APU_LOOP_NOTIFY=%s, default on) coalesce=%d (RECOMP_APU_LOOP_COALESCE=%s, default on) dual=%d (RECOMP_APU_LOOP_NOTIFY_DUAL=%s, default on, v9 both-pages)",
+        s_loop_idx3 = !(i3 && *i3 == '0');
+        VOICE_WATCH("loop-notify switch=%d (RECOMP_APU_LOOP_NOTIFY=%s, default on) coalesce=%d (RECOMP_APU_LOOP_COALESCE=%s, default on) dual=%d (RECOMP_APU_LOOP_NOTIFY_DUAL=%s, default on, v9 both-pages) idx3=%d (RECOMP_APU_LOOP_NOTIFY_IDX3=%s, default on, v11 guest slot index 3)",
                     s_loop_notify, e ? e : "(unset)",
                     s_loop_coalesce, c ? c : "(unset)",
-                    s_loop_dual, du ? du : "(unset)");
+                    s_loop_dual, du ? du : "(unset)",
+                    s_loop_idx3, i3 ? i3 : "(unset)");
     }
     if (!s_loop_notify)
         return;
@@ -240,6 +276,17 @@ static void voice_loop_wrap_notify(MCPXAPUState *d, uint32_t v)
             s_loop_consumed_win[v]++;
         s_loop_last_valid_lo[v] = vlo;
         s_loop_last_valid_win[v] = vwin;
+        if (s_loop_idx3 > 0) {
+            uint32_t a3 = (uint32_t)loop_slot_base_idx(d, v, 3) & 0x03FFFFFFu;
+            uint8_t v3lo = (g_apu_ram_ptr + a3)[15] == 1;
+            uint8_t v3win = (g_apu_ram_ptr + 0x80000000u + a3)[15] == 1;
+            if (s_loop_last3_lo[v] && !v3lo)
+                s_loop_consumed3_lo[v]++;
+            if (s_loop_last3_win[v] && !v3win)
+                s_loop_consumed3_win[v]++;
+            s_loop_last3_lo[v] = v3lo;
+            s_loop_last3_win[v] = v3win;
+        }
     }
     if (s_loop_coalesce && s_loop_pending[v]) {
         /* Valid byte at slot+14, status at slot+15 (set_notify_status_ex).
@@ -278,6 +325,22 @@ static void voice_loop_wrap_notify(MCPXAPUState *d, uint32_t v)
         lo[14] = win[14] = 1;
         s_loop_last_valid_lo[v] = 1;
         s_loop_last_valid_win[v] = 1;
+    }
+    if (s_loop_idx3 > 0) {
+        /* Diag v11: also post notifier index 3, the slot the guest done
+         * method actually reads (see s_loop_idx3 comment). */
+        (void)set_notify_status_ex(d, v, 3,
+                                   NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS,
+                                   false);
+        if (s_loop_dual && g_apu_ram_ptr) {
+            uint32_t a3 = (uint32_t)loop_slot_base_idx(d, v, 3) & 0x03FFFFFFu;
+            uint8_t *lo3 = g_apu_ram_ptr + a3;
+            uint8_t *win3 = g_apu_ram_ptr + 0x80000000u + a3;
+            lo3[15] = win3[15] = NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS;
+            lo3[14] = win3[14] = 1;
+            s_loop_last3_lo[v] = 1;
+            s_loop_last3_win[v] = 1;
+        }
     }
     s_loop_posts[v]++;
     if ((wraps & (wraps - 1)) == 0)
@@ -367,17 +430,76 @@ void mcpx_apu_snd_state_log(void)
         const uint8_t *lo = g_apu_ram_ptr + a;
         const uint8_t *win = g_apu_ram_ptr + 0x80000000u + a;
         hwaddr vs = d->regs[NV_PAPU_VPVADDR] + v * NV_PAVS_SIZE;
+        uint32_t a3 = (uint32_t)loop_slot_base_idx(d, v, 3) & 0x03FFFFFFu;
         fprintf(stderr,
-                " | v%u slot_lo=%u/%u slot_win=%u/%u par=0x%08X fmt=0x%08X wraps=%u posts=%llu cons_lo=%llu cons_win=%llu still=%llu",
+                " | v%u slot_lo=%u/%u slot_win=%u/%u s3_lo=%u s3_win=%u par=0x%08X fmt=0x%08X wraps=%u posts=%llu cons_lo=%llu cons_win=%llu cons3_lo=%llu cons3_win=%llu still=%llu",
                 v, lo[14], lo[15], win[14], win[15],
+                (g_apu_ram_ptr + a3)[15],
+                (g_apu_ram_ptr + 0x80000000u + a3)[15],
                 (unsigned)ldl_le_phys(address_space_memory,
                                       vs + NV_PAVS_VOICE_PAR_STATE),
                 (unsigned)ldl_le_phys(address_space_memory,
                                       vs + NV_PAVS_VOICE_CFG_FMT),
                 s_loop_wraps[v], s_loop_posts[v], s_loop_consumed_lo[v],
-                s_loop_consumed_win[v], s_loop_still_valid[v]);
+                s_loop_consumed_win[v], s_loop_consumed3_lo[v],
+                s_loop_consumed3_win[v], s_loop_still_valid[v]);
+        fprintf(stderr, " idle=%llu trapped=%llu",
+                s_idle_seen[v], s_idle_trapped[v]);
     }
+    fprintf(stderr, " fetforce1=0x%X fectl=0x%X decmeth=0x%X decparam=0x%X",
+            (unsigned)d->regs[NV_PAPU_FETFORCE1],
+            (unsigned)d->regs[NV_PAPU_FECTL],
+            (unsigned)d->regs[NV_PAPU_FEDECMETH],
+            (unsigned)d->regs[NV_PAPU_FEDECPARAM]);
     fputc('\n', stderr);
+    /* Diag v11: pertinence to the DPC-walked lists. Disasm sub_002EE885:
+     * three LIST_ENTRY heads at ctx+0x488/0x490/0x498, node at voice+0x4C
+     * (this = node-0x4C, vtable+0x18 per member); fourth head ctx+0x4A0,
+     * node at voice+0x54, popped via RemoveEntryList (sub_002EBD40).
+     * Walk each list (cap 64, sanity-checked) and report count, first
+     * members (voice/cls/word) and whether the teardown voice belongs.
+     * Members are exactly the buffers the DPC calls vtable+0x18 on, so
+     * this is the per-buffer trace, sampled at heartbeat cadence. */
+    if (snd_ptr_sane(ctx) && snd_ptr_sane(voice)) {
+        static const struct { uint32_t head, node; } lists[4] = {
+            { 0x488, 0x4C }, { 0x490, 0x4C },
+            { 0x498, 0x4C }, { 0x4A0, 0x54 },
+        };
+        uint32_t ca = ctx & 0x03FFFFFFu;
+        uint32_t va = voice & 0x03FFFFFFu;
+        fprintf(stderr, "  [LIST] teardown_voice=0x%08X ctx84=%u last_hw=%u hw_ids=",
+                voice, *(uint32_t *)(g_apu_ram_ptr + ca + 0x84),
+                nhw > 0 ? *(uint16_t *)(g_apu_ram_ptr + va + nhw * 2 + 0xA) : 0);
+        for (int i = 0; i < nhw && i < 8; i++) {
+            uint16_t hw = *(uint16_t *)(g_apu_ram_ptr + va + 0xC + 2 * i);
+            fprintf(stderr, "%s%u(map=%08X)", i ? "," : "", hw,
+                    hw < 0x100 ? *(uint32_t *)(g_apu_ram_ptr + ca + 0x88 + hw * 4) : 0);
+        }
+        for (int li = 0; li < 4; li++) {
+            uint32_t head = ctx + lists[li].head;
+            uint32_t node = *(uint32_t *)(g_apu_ram_ptr + ca + lists[li].head);
+            int count = 0, shown_m = 0, member = 0, bad = 0;
+            fprintf(stderr, " | L%X:", lists[li].head);
+            while (node != head && count < 64) {
+                if (!snd_ptr_sane(node)) { bad = 1; break; }
+                uint32_t objv = node - lists[li].node;
+                uint32_t oa = objv & 0x03FFFFFFu;
+                if (objv == voice)
+                    member = 1;
+                if (shown_m < 6) {
+                    fprintf(stderr, " %08X/c%d/w%04X", objv,
+                            g_apu_ram_ptr[oa + 0x65],
+                            *(uint16_t *)(g_apu_ram_ptr + oa + 0x12));
+                    shown_m++;
+                }
+                node = *(uint32_t *)(g_apu_ram_ptr + (node & 0x03FFFFFFu));
+                count++;
+            }
+            fprintf(stderr, " n=%d%s teardown_in=%d", count,
+                    bad ? " BAD" : (count == 64 ? " CAP" : ""), member);
+        }
+        fputc('\n', stderr);
+    }
     /* Diag v10: ISR/ISTS counters (apu_core.c) + DPC queue/exec trace
      * (kernel_bridge.c, weak so executor tests link without it). This is
      * what separates "DPC never queued" from "queued, never executed"
@@ -890,6 +1012,8 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
 
     case SE2FE_IDLE_VOICE:
         if (d->regs[NV_PAPU_FETFORCE1] & NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE) {
+            if (argument < MCPX_HW_MAX_VOICES)
+                s_idle_trapped[argument]++;
             d->regs[NV_PAPU_FECTL] &= ~NV_PAPU_FECTL_FEMETHMODE;
             d->regs[NV_PAPU_FECTL] |= NV_PAPU_FECTL_FEMETHMODE_TRAPPED;
             d->regs[NV_PAPU_FECTL] &= ~NV_PAPU_FECTL_FETRAPREASON;
@@ -2219,6 +2343,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
                  * idle voice in the same frame would overwrite FEDECPARAM
                  * before the ISR has read the first. The rest trap on later
                  * frames, after the ISR has resumed the front end. */
+                s_idle_seen[v]++;
                 if ((d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
                         != NV_PAPU_FECTL_FEMETHMODE_TRAPPED)
                     fe_method(d, SE2FE_IDLE_VOICE, v);
