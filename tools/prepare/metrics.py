@@ -91,7 +91,13 @@ def percentile(values, p):
 
 
 class Steps:
-    """The wall time of each step of this run."""
+    """The wall time of each step of this run.
+
+    Each step also prints one « [PREPARE] etapa=<name> ms=<n> » line on
+    stdout as it ends (also when it fails): not an XBA_ protocol line, so
+    the app copies it into prepare.log and ignores it otherwise, and the
+    shared log then says where a Prepare's time went on that device --
+    pack.json's summary alone only exists when the pack was made."""
 
     def __init__(self):
         self.t0 = time.time()
@@ -103,7 +109,10 @@ class Steps:
         try:
             return fn()
         finally:
-            self.times[name] = round(time.time() - t, 1)
+            dt = time.time() - t
+            self.times[name] = round(dt, 1)
+            print("[PREPARE] etapa=%s ms=%d total_ms=%d" % (name, round(dt * 1000), round(self.total() * 1000)),
+                  flush=True)
 
     def total(self):
         return round(time.time() - self.t0, 1)

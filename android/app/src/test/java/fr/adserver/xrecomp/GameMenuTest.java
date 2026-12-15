@@ -577,7 +577,7 @@ public class GameMenuTest {
         java.util.Arrays.fill(px, 0xFF2850DC);
         Theme.apply(new Theme.Colors(GamePalette.build(GamePalette.analysePixels(px), Double.NaN).colors));
         build();
-        assertEquals(0xFFA7C2FF, Theme.ACCENT);
+        assertEquals(0xFF96B5FF, Theme.ACCENT);
         menu.open("Back");
         idle(50);
         shot("themed");

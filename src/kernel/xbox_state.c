@@ -987,7 +987,13 @@ static int identity_check(const XboxStateIdentity *s, XboxStateInfo *info)
         return XBOX_STATE_EGAME;
     }
     if (s->build_id_len != cur.build_id_len || memcmp(s->build_id, cur.build_id, cur.build_id_len) != 0) {
-        REASON(info->reason, "another build of the generated code");
+        /* The build ID is the module's ELF NT_GNU_BUILD_ID: any relink (a runtime-only app update
+         * included) changes it, so a state saved before an update is refused here even when the
+         * generated code is unchanged. Name both IDs so the log proves this is the refusal. */
+        REASON(info->reason, "another build of the generated code (saved build %02x%02x%02x%02x.. len %u,"
+               " running %02x%02x%02x%02x.. len %u; a state does not survive an app update)",
+               s->build_id[0], s->build_id[1], s->build_id[2], s->build_id[3], s->build_id_len,
+               cur.build_id[0], cur.build_id[1], cur.build_id[2], cur.build_id[3], cur.build_id_len);
         return XBOX_STATE_EVERSION;
     }
     if (strncmp(s->toolkit, cur.toolkit, sizeof cur.toolkit) != 0) {

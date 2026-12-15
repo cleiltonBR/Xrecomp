@@ -375,7 +375,7 @@ public class LauncherScreensTest {
     public void themeFollowsTheGameAndTheSetting() throws Exception {
         withArt(TestSupport.xprSolid(64, 64, 0xFF2850DC));
         LauncherActivity a = launch();
-        assertEquals(0xFFA7C2FF, Theme.ACCENT);
+        assertEquals(0xFF96B5FF, Theme.ACCENT);
         assertEquals(GamePalette.STOCK[GamePalette.OK], Theme.OK);
         assertEquals(Theme.ACCENT, stageAccent(a));
         assertNotNull(a.backdropForTest().heroForTest());
@@ -387,7 +387,7 @@ public class LauncherScreensTest {
         assertEquals(app.getString(R.string.VAL_THEME_FULL), r.value);
         themeStep(a);
         assertEquals(GameTheme.Mode.COLORS, GameTheme.mode(app, TID));
-        assertEquals(0xFFA7C2FF, Theme.ACCENT);
+        assertEquals(0xFF96B5FF, Theme.ACCENT);
         assertNull("colours only: no hero", a.backdropForTest().heroForTest());
         assertEquals(app.getString(R.string.VAL_THEME_COLORS), row(a, app.getString(R.string.GAME_THEME)).value);
         shot(a, "ui-settings-theme-colors", false);
@@ -399,13 +399,13 @@ public class LauncherScreensTest {
         shot(a, "ui-settings-theme-off", false);
         themeStep(a);
         assertEquals(GameTheme.Mode.FULL, GameTheme.mode(app, TID));
-        assertEquals(0xFFA7C2FF, stageAccent(a));
+        assertEquals(0xFF96B5FF, stageAccent(a));
 
         // A fresh launcher starts in the game's colours (from the cache: no stock flash).
         Theme.reset();
         LauncherActivity b = launch();
-        assertEquals(0xFFA7C2FF, Theme.ACCENT);
-        assertEquals(0xFFA7C2FF, stageAccent(b));
+        assertEquals(0xFF96B5FF, Theme.ACCENT);
+        assertEquals(0xFF96B5FF, stageAccent(b));
     }
 
     /**

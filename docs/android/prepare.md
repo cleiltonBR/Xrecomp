@@ -136,7 +136,7 @@ python -m tools.prepare SOURCE --android --work DIR --pack-dir DIR --cc PATH [--
 | `--builtins PATH` | `libclang_rt.builtins-aarch64-android.a`; default: from `<sysroot>/lib/clang/<v>/lib/linux/` when the sysroot carries it, else asked from the compiler (`-print-libgcc-file-name`). |
 | `--shell-lib PATH` | `<nativeLibraryDir>/libmain.so`: the pack links against it (DT_NEEDED `libmain.so`). |
 | `--shell-abi N` | The integer the shell exports (default 1), written to `pack.json`. |
-| `--jobs N` | Parallel compiles; 0 or absent = `min(5, (MemAvailable − 3 GB) / 512 MB)`, at least 1, at most the CPU count (512 MB per job since XBA-209: see Measurements). |
+| `--jobs N` | Parallel compiles; 0 or absent = `(MemAvailable − 3 GB) / 512 MB`, at least 1, at most 8 and at most the CPU count (cores − 1 from 6 cores up, so an 8-core phone gets 7; 512 MB per job since XBA-209: see Measurements). The app passes it explicitly (Toolchain.jobsFor, the same formula). |
 | `--opt N` | clang `-O` level, default 2 (see Measurements). |
 | `--python PATH` | The interpreter for the pipeline steps; default `$XBA_PYTHON`, else `sys.executable`. |
 | `--extra-src`, `--include-dir` | Development: an extra C file in the pack, an extra `-I`. |
@@ -707,7 +707,13 @@ compiled largest first, so the big ones never run all at once. `min(5, (MemAvail
 12 GB device with ~7 GB available 4 jobs (1.5 GB would give 2). The 3 GB reserve stays: the app's UI, the system,
 and room for a title whose largest file is twice this one. **Since XBA-209: 512 MB** — the 5 MB file came from the
 250-function split; chunks are now at most ~1.5 MB of C and one compile peaks at ~170 MB on the synthetic title
-below, so a device with 5.5 GB available gets the 5 jobs (it got 2).
+below, so a device with 5.5 GB available gets the 5 jobs (it got 2). **The cap of 5 is gone** (v18): it left
+3 cores idle on an 8-core phone (and only 4 early compiles beside the lifter). Jobs are now at most cores − 1
+from 6 cores up, at most 8 — an 8-core, 16 GB phone with ≥6.5 GB available gets 7 (6 during the lift) — still
+gated by the same RAM formula and by the device log when hot; under 6 cores nothing changes. Each step also
+prints a `[PREPARE] etapa=<step> ms=<n>` line (and the compile a `[PREPARE] compile jobs=… compilados=…
+durante_lift=… held_ms=…` one), which the app copies into prepare.log next to its own `[PREPARE] install
+ms=… launch ms=…` summary, so a shared log says where that device's time went.
 
 **Prepare's own Python (2026-11-21).** Two titles from Alex's own discs (kept outside the repository; numbers
 only), on the Zen 5 host in the Android image (Xbox 360: `tools.prepare --android`, NDK 28 clang, the device's

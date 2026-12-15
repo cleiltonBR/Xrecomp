@@ -39,10 +39,12 @@ int xbox_path_is_initialized(void);   /* kernel_path.c */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 #define OP_TIMEOUT_MS 500u       /* the freeze, and the waits in progress, for a slot */
+#define OP_BUSY_WAIT_MS 1500u    /* a slot op colliding with a rewind capture waits for it, then retries */
 #define RW_TIMEOUT_MS 20u        /* the freeze for a rewind capture: a stall the player would feel otherwise */
 #define RW_STEP_MS 125u
 #define RW_MIN_MS 250u
@@ -128,16 +130,50 @@ static void auto_why(const char *slot_path, const char *why)
 
 static int resume_available(int attached, char *why, size_t why_n);
 
+/* One [STATE] line per slot op (never per frame): slot, size, result and the detailed reason, so a shared
+ * log names why a load was refused (another build, an earlier run, a freeze timeout, a section) instead of
+ * the menu's generic message. mb < 0: unknown (no file). */
+static void log_op(const char *op, int slot, const char *mode, double mb, int rc, const char *reason,
+                   double freeze_ms, double settle_ms, int threads)
+{
+    fprintf(stderr, "  [STATE] %s slot=%d mode=%s size=%.1f MB result=%d (%s) threads=%d freeze=%.0f ms"
+                    " settle=%.0f ms reason=%s\n",
+            op, slot, mode, mb, rc, xbox_StateError(rc), threads, freeze_ms, settle_ms,
+            reason && reason[0] ? reason : "-");
+    fflush(stderr);
+}
+
+static double slot_mb(const char *path)
+{
+    struct stat sb;
+    return stat(path, &sb) == 0 ? (double)sb.st_size / 1048576.0 : -1.0;
+}
+
+/* A rewind capture holds the one-capture gate (s_capturing) for its whole blob: a menu save/load landing
+ * inside it used to fail at once as « not possible right now ». Wait for that capture to finish and retry
+ * the op, bounded; any other refusal is returned as it is. */
+static int busy_retry(int rc, const char *reason, uint64_t t0)
+{
+    if (rc != XBOX_STATE_EBUSY || !reason || !strstr(reason, "already running"))
+        return 0;
+    if (now_ms() - t0 >= OP_BUSY_WAIT_MS)
+        return 0;
+    usleep(50u * 1000u);
+    return 1;
+}
+
 static int op_save(int slot, void *user)
 {
     char path[1200];
     XboxStateStats st;
     unsigned held;
     int rc;
+    uint64_t t0 = now_ms();
     (void)user;
 
     if (recomp_states_slot_path(s_dir, slot, path, sizeof path) != 0)
         return RECOMP_STATE_ESLOT;
+retry:
     memset(&st, 0, sizeof st);
     if (slot == RECOMP_STATE_AUTO) {
         /* The automatic slot is loaded at the next start, in a fresh process (XBA-250): only a state that can be
@@ -179,12 +215,11 @@ static int op_save(int slot, void *user)
         rc = xbox_StateSaveSlot(path, OP_TIMEOUT_MS, NULL, 0, 0, &st);
         rehold(held);
     }
-    if (rc == XBOX_STATE_OK)
-        printf("xbox: state slot %d saved in %s (%.1f MB)\n", slot, path, st.blob_bytes / 1048576.0);
-    else
-        printf("xbox: state slot %d not saved: %s%s%s\n", slot, xbox_StateError(rc), st.reason[0] ? " -- " : "",
-               st.reason);
-    fflush(stdout);
+    if (busy_retry(rc, st.reason, t0))
+        goto retry;
+    log_op("save", slot, slot == RECOMP_STATE_AUTO ? "auto-resume" : "slot",
+           rc == XBOX_STATE_OK ? st.blob_bytes / 1048576.0 : slot_mb(path), rc, st.reason,
+           st.freeze_ms, st.settle_ms, st.threads);
     return to_recomp(rc);
 }
 
@@ -193,34 +228,43 @@ static int op_load(int slot, void *user)
     char path[1200];
     XboxStateLoadStats st;
     unsigned held;
-    int rc;
+    int rc, guest_threads;
+    const char *mode;
+    uint64_t t0 = now_ms();
     (void)user;
 
     if (recomp_states_slot_path(s_dir, slot, path, sizeof path) != 0)
         return RECOMP_STATE_ESLOT;
+retry:
+    memset(&st, 0, sizeof st);
     held = unhold();
     {
         /* Before the game started (no guest thread yet, nothing resumed): a fresh process, the state's threads
-         * are made again and re-enter their chains (XBA-250). */
+         * are made again and re-enter their chains (XBA-250). With the game already running the load is
+         * same-run only: a state from an earlier run (or another build) is refused there, and the [STATE]
+         * line below carries that reason. */
         XboxParkStats ps;
         xbox_ParkStatsGet(&ps, 0);
-        if (ps.threads == 0 && !xbox_StateResumed())
+        guest_threads = ps.threads;
+        if (ps.threads == 0 && !xbox_StateResumed()) {
+            mode = "resume-fresh-process";
             rc = xbox_StateResumeSlot(path, &st);
-        else
+        } else {
+            mode = "same-run";
             rc = xbox_StateLoadSlot(path, OP_TIMEOUT_MS, &st);
+        }
     }
     rehold(held);
+    if (busy_retry(rc, st.reason, t0))
+        goto retry;
     if (rc == XBOX_STATE_OK) {
-        printf("xbox: state slot %d loaded (%s)\n", slot, path);
         pthread_mutex_lock(&s_mu);
         if (s_ring)
             recomp_rewind_clear(s_ring);   /* what came after the load is not this timeline's past */
         pthread_mutex_unlock(&s_mu);
-    } else {
-        printf("xbox: state slot %d not loaded: %s%s%s\n", slot, xbox_StateError(rc), st.reason[0] ? " -- " : "",
-               st.reason);
     }
-    fflush(stdout);
+    log_op("load", slot, mode, slot_mb(path), rc, st.reason, st.freeze_ms, st.settle_ms,
+           st.threads ? st.threads : guest_threads);
     return to_recomp(rc);
 }
 

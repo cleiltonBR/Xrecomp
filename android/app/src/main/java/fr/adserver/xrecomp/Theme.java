@@ -24,7 +24,8 @@ final class Theme {
     static final int DESIGN_MIN_W = 1280;
 
     // ---- Colours ------------------------------------------------------------------------------------------------
-    // Stock: a deep green-black, one vivid green, warm off-white text. A game's theme (GameTheme, from its title
+    // Stock (approved 2026-12-14): #101410 ground, #F4F7F0 text, #C2CDB8 descriptions, #52D66E highlights, light
+    // dividers. A game's theme (GameTheme, from its title
     // image: GamePalette) replaces the accent, its glows and the neutrals' hue; the text and the semantic colours
     // (OK, WARN, ERROR) never change. The tokens are mutable: apply() sets them all, on the UI thread, before any view
     // is built, and whoever applies a new set rebuilds its views (paints copy the colours when they are made). So no
@@ -141,27 +142,36 @@ final class Theme {
     }
 
     // ---- Type ---------------------------------------------------------------------------------------------------
-    // « Calm » (docs/android/app-shell.md « Look and motion »): five sizes, two weights, nothing below T_SMALL, no caps
+    // Approved 2026-12-14 (preview): titles ~21sp bold, items ~16.5sp bold, descriptions ~13.5sp in TEXT_DIM, on the
+    // #101410 ground with #52D66E highlights (GamePalette.STOCK). On a phone the stage scales by roughly
+    // screenHeight/1080 (Widgets.Stage) and 1sp is the density (2.625 at 420dpi), so 1 design px is ~0.38sp there:
+    // T_TITLE 56 ~21sp, T_ROW 44 ~17sp, T_BODY 36 ~14sp. Five sizes, two weights, nothing below T_SMALL, no caps
     // style. Secondary text is TEXT_DIM; TEXT_FAINT only says « disabled ».
+    // Android's font scale is deliberately not applied: the stage is a fixed design grid and the rows, top bar and
+    // footer below are sized for these sizes; scaling the text alone (Theme.text only, the Canvas paints in Widgets
+    // would not follow) would clip rows instead of reflowing them. Respecting it needs the layout heights to scale
+    // with it everywhere, which the fixed stage does not do today.
     static final Typeface REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
-    static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    /** Titles and items (the approved bold); the name stays: every call site that asked for medium is one of those. */
+    static final Typeface MEDIUM = Typeface.create("sans-serif", Typeface.BOLD);
+    static final Typeface BOLD = MEDIUM;
 
-    static final float T_DISPLAY = 64, T_TITLE = 40, T_ROW = 34, T_BODY = 28, T_SMALL = 24;
+    static final float T_DISPLAY = 84, T_TITLE = 56, T_ROW = 44, T_BODY = 36, T_SMALL = 32;
     /** The hints' labels (between Small and Body: they are read at a glance). */
-    static final float T_HINT = 26;
+    static final float T_HINT = 34;
 
     // ---- Layout -------------------------------------------------------------------------------------------------
     /** The spacing scale: every gap is one of these. */
     static final int S1 = 8, S2 = 16, S3 = 24, S4 = 32, S5 = 48, S6 = 96;
     static final int MARGIN_X = 96, MARGIN_TOP = S5, MARGIN_BOTTOM = S3;
     /** The top bar (a screen's title, Settings' tabs) and the one footer line (the note left, the hints right). */
-    static final int TOP_BAR_H = 96, FOOTER_H = 72;
-    /** A list row (label and value), its focus plate's corner, the art tiles' corner. */
-    static final int ROW_H = 88, ROW_RADIUS = 16, ART_RADIUS = 24;
+    static final int TOP_BAR_H = 120, FOOTER_H = 88;
+    /** A list row (label and value; room for the stacked label+value and label+subtitle), its plate's/art tiles' corner. */
+    static final int ROW_H = 112, ROW_RADIUS = 16, ART_RADIUS = 24;
     /** A row's text starts this far inside its focus plate: lists sit this much left of the margin. */
     static final int ROW_INSET = 32;
     /** Home: the art tile; a button (Play and the pills next to it). */
-    static final int ART = 400, BUTTON_H = 96;
+    static final int ART = 400, BUTTON_H = 112;
     /** The art tile on a narrow stage, above the title (Widgets.HeroRow). */
     static final int ART_COMPACT = 240;
     /** The quiet right column of a list screen (the focused row's description). */

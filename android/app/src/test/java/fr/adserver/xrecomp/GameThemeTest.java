@@ -49,7 +49,7 @@ public class GameThemeTest {
         GameTheme t = GameTheme.ensure(c, game, TID, "Sample");
         assertNotNull(t);
         assertEquals("xbe:$$XTIMAGE", t.source);
-        assertEquals(0xFFA7C2FF, t.colors.get(GamePalette.ACCENT));
+        assertEquals(0xFF96B5FF, t.colors.get(GamePalette.ACCENT));
         assertEquals(265.9, t.accentHue, 0.05);
         assertEquals(GameTheme.Mode.FULL, t.mode);
         assertNotNull(t.heroFile);
@@ -59,7 +59,7 @@ public class GameThemeTest {
         assertTrue(GameTheme.themeFile(c, TID).isFile());
         assertTrue(TitleArt.cacheFile(c.getFilesDir(), TID).isFile());
         assertTrue(t.logLine(), t.logLine().matches(
-            "launcher: theme 4D530004: source xbe:\\$\\$XTIMAGE, accent #A7C2FF, hues 265\\.9/265\\.9/-, mode full"));
+            "launcher: theme 4D530004: source xbe:\\$\\$XTIMAGE, accent #96B5FF, hues 265\\.9/265\\.9/-, mode full"));
 
         GameTheme back = GameTheme.load(c, game, TID);
         assertNotNull(back);
@@ -152,11 +152,11 @@ public class GameThemeTest {
     public void applyAndReset() {
         GameTheme t = GameTheme.ensure(c, game, TID, "");
         Theme.apply(t.colors);
-        assertEquals(0xFFA7C2FF, Theme.ACCENT);
+        assertEquals(0xFF96B5FF, Theme.ACCENT);
         assertEquals(GamePalette.STOCK[GamePalette.OK], Theme.OK);
         assertFalse(Theme.isStock());
         Theme.reset();
         assertTrue(Theme.isStock());
-        assertEquals(0xFF4FE38C, Theme.ACCENT);
+        assertEquals(0xFF52D66E, Theme.ACCENT);
     }
 }

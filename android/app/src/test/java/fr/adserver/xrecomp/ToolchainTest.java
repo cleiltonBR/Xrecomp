@@ -154,11 +154,15 @@ public class ToolchainTest {
 
     @Test
     public void jobsFormula() {
-        // docs/android/prepare.md: (MemAvailable - 3 GB) / 512 MB, between 1 and min(5, cores)
+        // docs/android/prepare.md: (MemAvailable - 3 GB) / 512 MB, at least 1, at most 8 and the cores
+        // (cores - 1 from 6 cores up: an 8-core phone gets 7, not the old flat cap of 5)
         assertEquals(4, Toolchain.jobsFor(5L << 30, 8));
         assertEquals(2, Toolchain.jobsFor(4L << 30, 8));
-        assertEquals(5, Toolchain.jobsFor(7L << 30, 8));
-        assertEquals(5, Toolchain.jobsFor(12L << 30, 8));
+        assertEquals(7, Toolchain.jobsFor(7L << 30, 8));    // (7 - 3) / 0.5 = 8 -> cores - 1
+        assertEquals(7, Toolchain.jobsFor(12L << 30, 8));
+        assertEquals(8, Toolchain.jobsFor(12L << 30, 16));  // the cap of 8
+        assertEquals(5, Toolchain.jobsFor(12L << 30, 6));   // what the old cap gave
+        assertEquals(4, Toolchain.jobsFor(12L << 30, 4));   // fewer cores: all of them, as before
         assertEquals(1, Toolchain.jobsFor(2L << 30, 8));
         assertEquals(1, Toolchain.jobsFor(0, 8));
         assertEquals(2, Toolchain.jobsFor(12L << 30, 2));

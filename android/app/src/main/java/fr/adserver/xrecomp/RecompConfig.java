@@ -94,6 +94,11 @@ final class RecompConfig {
      *  « 0 » software. A game can have its own (GameSettings), like every option here. */
     static final String ENV_GPU = "RECOMP_GPU";
     static final String GPU_OPENGL = "1", GPU_VULKAN = "vulkan", GPU_SOFTWARE = "0";
+    /** Async shader/pipeline compilation (Settings › Graphics): unset/« 1 » on (the GLES back end compiles on a
+     *  worker thread / KHR_parallel_shader_compile, the Vulkan back end on its pipeline worker; a draw whose
+     *  program is not ready yet is skipped briefly instead of stalling the frame), « 0 » compile at the draw.
+     *  A game can have its own (GameSettings), like every option here. */
+    static final String ENV_ASYNC_SHADERS = "RECOMP_GPU_ASYNC_SHADERS";
     /** « 0 » stops every pad motor (XBA-181: the Xbox's emulated USB pad, the PS1 DualShock, the N64 Rumble Pak). */
     static final String ENV_RUMBLE = "RECOMP_RUMBLE";
     /** Rewind of every console (XBA-194): « 1 » / « 0 », unset = on but for the Xbox 360 (XBA-278: the N64 and the GameCube on); its memory in MB. */
@@ -173,6 +178,9 @@ final class RecompConfig {
                    keys(ENV_GPU),
                    new Choice(R.string.VAL_AUTO, (String)null), new Choice(R.string.VAL_GPU_GL, GPU_OPENGL),
                    new Choice(R.string.VAL_GPU_VULKAN, GPU_VULKAN), new Choice(R.string.VAL_GPU_CPU, GPU_SOFTWARE)),
+        new Option(Section.GRAPHICS, R.string.OPT_ASYNC_SHADERS, R.string.OPT_ASYNC_SHADERS_DETAIL,
+                   keys(ENV_ASYNC_SHADERS),
+                   new Choice(R.string.VAL_ON, (String)null), new Choice(R.string.VAL_OFF, "0")),
         new Option(Section.GRAPHICS, R.string.OPT_GPU_FPS_CAP, R.string.OPT_GPU_FPS_CAP_DETAIL, keys("RECOMP_GPU_FPS_CAP"),
                    new Choice(R.string.VAL_AUTO, (String)null), new Choice(R.string.VAL_FPS_30, "30"),
                    new Choice(R.string.VAL_FPS_60, "60"), new Choice(R.string.VAL_OFF, "0")),

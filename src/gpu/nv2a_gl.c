@@ -3282,7 +3282,7 @@ typedef struct {
 
 static GlJob s_job[NV_GL_MAX_JOBS];
 static int s_ahead_inflight;
-static uint32_t s_skips, s_waited_us, s_async_done;   /* since the last log */
+static uint32_t s_skips, s_waited_us, s_async_done, s_async_ahead;   /* since the last log; ahead = warm-up list */
 static GlProg s_standin;            /* the stand-in that draws nothing */
 
 static pthread_t s_worker;
@@ -3683,6 +3683,7 @@ static GLuint job_take(GlJob *j)
 
     if (j->ahead) {
         s_ahead_inflight--;
+        s_async_ahead++;
         host_shader_progress_done(1);
     }
     s_st.compiles++;
@@ -4005,10 +4006,12 @@ static void pl_warm(void)
         pl_free_warm();
     }
     if (s_frame % 600 == 0 && (s_skips || s_async_done)) {
-        fprintf(stderr, "  [GPUGL] shaders: %u compiled off the draw path, %u batches skipped while"
-                        " compiling, %.1f ms waited (last 600 frames)\n",
-                s_async_done, s_skips, (double)s_waited_us / 1000.0);
-        s_skips = s_waited_us = s_async_done = 0;
+        fprintf(stderr, "  [SHADER] api=GLES async=%s compiled_gameplay=%u compiled_warmup=%u"
+                        " batches_skipped=%u waited_ms=%.1f (last 600 frames)\n",
+                s_async == NV_ASYNC_WORKER ? "worker" : s_async == NV_ASYNC_KHR ? "khr" : "off",
+                s_async_done - s_async_ahead, s_async_ahead, s_skips,
+                (double)s_waited_us / 1000.0);
+        s_skips = s_waited_us = s_async_done = s_async_ahead = 0;
     }
 }
 

@@ -20,7 +20,7 @@ final class GamePalette {
     private GamePalette() {}
 
     /** The output's version: part of the cache key (GameTheme), bump when any token or the hero changes. */
-    static final int VERSION = 1;
+    static final int VERSION = 2;   // 2: the approved stock colours (2026-12-14)
 
     // ---- Tokens: the same names and order as Theme's colours -------------------------------------------------------
     static final int BG_TOP = 0, BG_BOTTOM = 1, PANEL = 2, PANEL_HI = 3, LINE = 4, LINE_SOFT = 5, TEXT = 6,
@@ -31,12 +31,12 @@ final class GamePalette {
                                     "TEXT_BRIGHT", "TEXT_DIM", "TEXT_FAINT", "ACCENT", "ACCENT_DEEP", "ACCENT_FACE",
                                     "TRACK", "OK", "WARN", "ERROR", "GLYPH_FACE", "GLYPH_INK", "GLOW", "GLOW2" };
     /**
-     * The stock theme (a deep green-black, one vivid green, warm off-white text), ARGB. PANEL is translucent glass,
-     * LINE_SOFT a translucent LINE; the stock glows are the accent.
+     * The stock theme (approved 2026-12-14: #101410 ground, #F4F7F0 text, #C2CDB8 descriptions, #52D66E highlights,
+     * light dividers), ARGB. PANEL is translucent glass, LINE_SOFT a translucent LINE; the stock glows are the accent.
      */
-    static final int[] STOCK = { 0xFF0C110F, 0xFF060807, 0xE6111814, 0xFF18211C, 0xFF27332D, 0x6627332D, 0xFFF3EEE4,
-                                 0xFFFFFFFF, 0xFFA9AFA6, 0xFF6C746D, 0xFF4FE38C, 0xFF1F7A48, 0xFF143A26, 0xFF1A241F,
-                                 0xFF4FE38C, 0xFFF2BA52, 0xFFFF6F61, 0xFFEDE6D8, 0xFF0C110F, 0xFF4FE38C, 0xFF4FE38C };
+    static final int[] STOCK = { 0xFF101410, 0xFF0A0D0A, 0xE6151A15, 0xFF1C231C, 0xFF2E3A2E, 0x402E3A2E, 0xFFF4F7F0,
+                                 0xFFFFFFFF, 0xFFC2CDB8, 0xFF7E8A7C, 0xFF52D66E, 0xFF2E9E4F, 0xFF173D24, 0xFF1E2820,
+                                 0xFF52D66E, 0xFFF2BA52, 0xFFFF6F61, 0xFFF4F7F0, 0xFF101410, 0xFF52D66E, 0xFF52D66E };
     /** The tokens that take the game's backdrop hue at the stock token's lightness. */
     static final int[] NEUTRALS = { BG_TOP, BG_BOTTOM, PANEL, PANEL_HI, LINE, TEXT_DIM, TEXT_FAINT, TRACK };
 

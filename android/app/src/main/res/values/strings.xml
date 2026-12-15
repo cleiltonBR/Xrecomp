@@ -162,6 +162,8 @@
     <string name="VAL_GPU_CPU">Software</string>
     <string name="VAL_GPU_GL">OpenGL</string>
     <string name="VAL_GPU_VULKAN">Vulkan</string>
+    <string name="OPT_ASYNC_SHADERS">Async shader compilation</string>
+    <string name="OPT_ASYNC_SHADERS_DETAIL">On: new shaders and pipelines compile in the background (OpenGL and Vulkan) instead of stalling the frame that first needs them; an object can be missing for a frame or two while its shader compiles, and the small \u201cSHADERS: COMPILING\u2026\u201d badge shows while that happens. Compiled pipelines are kept in a cache on disk, so later starts compile less. Off: compile at the draw, as before \u2014 nothing is ever missing, but a new area can hitch. No effect with the software renderer. (RECOMP_GPU_ASYNC_SHADERS)</string>
     <string name="OPT_GPU_FPS_CAP">Frame cap</string>
     <string name="OPT_GPU_FPS_CAP_DETAIL">With the GPU renderer, menus and pause screens can run at 200 frames per second or more, which only drains the battery and heats the device. The cap holds them to 60 (or 30). Auto: the game\'s own rate (60, or 30 when it asks for 30), or a steady lower rate (30) when the device cannot keep it up; a game whose logic follows the frame rate is never slowed down. 30 or 60: a fixed cap, with the GPU renderer only. Off removes it, for testing. (RECOMP_GPU_FPS_CAP; Auto is RECOMP_PACING=auto)</string>
     <string name="VAL_FPS_30" translatable="false">30</string>

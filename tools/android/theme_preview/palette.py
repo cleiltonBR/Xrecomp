@@ -47,10 +47,11 @@ def hexs(rgb): return '#%02X%02X%02X' % tuple(rgb[:3])
 def unhex(s): s = s.lstrip('#'); return tuple(int(s[i:i + 2], 16) for i in (0, 2, 4))
 
 # ---- The stock theme (Theme.java, GamePalette.STOCK) ----
-STOCK = dict(BG_TOP='0C110F', BG_BOTTOM='060807', PANEL='111814', PANEL_HI='18211C', LINE='27332D', TEXT='F3EEE4',
-             TEXT_BRIGHT='FFFFFF', TEXT_DIM='A9AFA6', TEXT_FAINT='6C746D', ACCENT='4FE38C', ACCENT_DEEP='1F7A48',
-             WARN='F2BA52', ERROR='FF6F61', OK='4FE38C', GLYPH_FACE='EDE6D8', GLYPH_INK='0C110F',
-             ACCENT_FACE='143A26', TRACK='1A241F')
+# Approved 2026-12-14: #101410 ground, #F4F7F0 text, #C2CDB8 descriptions, #52D66E highlights.
+STOCK = dict(BG_TOP='101410', BG_BOTTOM='0A0D0A', PANEL='151A15', PANEL_HI='1C231C', LINE='2E3A2E', TEXT='F4F7F0',
+             TEXT_BRIGHT='FFFFFF', TEXT_DIM='C2CDB8', TEXT_FAINT='7E8A7C', ACCENT='52D66E', ACCENT_DEEP='2E9E4F',
+             WARN='F2BA52', ERROR='FF6F61', OK='52D66E', GLYPH_FACE='F4F7F0', GLYPH_INK='101410',
+             ACCENT_FACE='173D24', TRACK='1E2820')
 STOCK = {k: unhex(v) for k, v in STOCK.items()}
 NEUTRALS = ('BG_TOP', 'BG_BOTTOM', 'PANEL', 'PANEL_HI', 'LINE', 'TEXT_DIM', 'TEXT_FAINT', 'TRACK')
 

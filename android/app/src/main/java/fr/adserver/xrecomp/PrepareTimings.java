@@ -92,6 +92,23 @@ final class PrepareTimings {
         return new ArrayList<>(spans);
     }
 
+    /**
+     * One « [PREPARE] install ms=… launch ms=… identify ms=… total_ms=… » line for prepare.log (the Python side
+     * prints its own [PREPARE] step lines; install and launch are only seen here). Empty before begin().
+     */
+    synchronized String summaryLine() {
+        if (startedAt == 0)
+            return "";
+        StringBuilder b = new StringBuilder("[PREPARE]");
+        for (CrashReport.Span s : spans) {
+            String op = s.op.startsWith("prepare.") ? s.op.substring("prepare.".length()) : s.op;
+            b.append(' ').append(op).append(" ms=").append(Math.max(0, s.endMs - s.startMs));
+        }
+        long stop = endedAt != 0 ? endedAt : clock.now();
+        b.append(" total_ms=").append(Math.max(0, stop - startedAt));
+        return b.toString();
+    }
+
     synchronized long startedAt() {
         return startedAt;
     }

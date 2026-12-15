@@ -36,7 +36,14 @@ GB = 1 << 30
 # at ~170 MB, where a 5 MB chunk of the old 250-function split reached 0.6 GB.
 JOB_RSS = GB // 2
 RESERVED = 3 * GB
-MAX_JOBS = 5
+# The cap was 5 whatever the device: an 8-core phone (all big cores, active
+# cooling) compiled with 3 cores idle, and during the lift only 4 early
+# compiles ran beside the lifter. Now up to cores - 1 (one core left for the
+# app, the system and the lifter's parent), at most 8; the RAM formula below
+# still gates every job, and the device log still drops jobs when hot
+# (DeviceGuard: severe 1, critical hold). Devices with fewer than 6 cores
+# keep exactly what they had (all their cores, capped by RAM as before).
+MAX_JOBS = 8
 
 # The lift's chunks (tools.recomp --split-bytes, XBA-209): about 1 MB of C
 # each, at boundaries a re-lift with a few more functions keeps. ~1-2 s of
@@ -259,15 +266,17 @@ def mem_available(meminfo="/proc/meminfo"):
 
 
 def default_jobs(avail=None, cpus=None, job_rss=JOB_RSS, reserved=RESERVED):
-    """min(5, (MemAvailable - 3 GB) / 512 MB), at least 1, at most the CPU
-    count (job_rss / reserved: another console's figures, tools/prepare/gba.py).
-    `avail` None = unknown memory: 1."""
+    """(MemAvailable - 3 GB) / 512 MB, at least 1, at most MAX_JOBS and at
+    most the CPU count -- cores - 1 from 6 cores up (MAX_JOBS above; the
+    app's Toolchain.jobsFor is the same formula). job_rss / reserved:
+    another console's figures, tools/prepare/gba.py. `avail` None = unknown
+    memory: 1."""
     if avail is None:
         return 1
     n = int((avail - reserved) // job_rss)
     n = min(MAX_JOBS, n)
     if cpus:
-        n = min(n, cpus)
+        n = min(n, cpus - 1 if cpus >= 6 else cpus)
     return max(1, n)
 
 

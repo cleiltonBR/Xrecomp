@@ -419,6 +419,11 @@ public class ShellActivity extends SDLActivity {
         return v != null && v.trim().equalsIgnoreCase(VkDrivers.SYSTEM);
     }
 
+    /** One async-shaders value for the [SHADER] line: unset follows the next level (or the on default). */
+    private static String asyncLabel(String v) {
+        return v == null ? "unset" : v.trim().isEmpty() ? "default(on)" : v.trim();
+    }
+
     /**
      * XBA-188: the game's own settings ({@link GameSettings}) over Settings' (recomp.cfg) over the runtime's defaults,
      * one code path for every console: each key the game's file sets is exported (its « default » unset and named in
@@ -448,6 +453,16 @@ public class ShellActivity extends SDLActivity {
             }
         }
         Log.i(LauncherActivity.TAG, env.logLine((tid != null ? tid : "(no title)") + " (" + c.id + ")"));
+        // Diag v18: async shader compilation, global vs this game's own vs effective (the game's key wins,
+        // its « default » is on; else Settings' global; else on). One line, so a log proves the toggle's state.
+        String asyncGlobal = cfg == null ? null : cfg.get(RecompConfig.ENV_ASYNC_SHADERS);
+        String asyncGame = game.get(RecompConfig.ENV_ASYNC_SHADERS);
+        String asyncEffective = asyncGame != null ? asyncGame : asyncGlobal;
+        Log.i(LauncherActivity.TAG, "shell: [SHADER] async global=" + asyncLabel(asyncGlobal)
+                                    + " game=" + asyncLabel(asyncGame)
+                                    + " effective=" + ("0".equals(asyncEffective == null ? "" : asyncEffective.trim())
+                                                       ? "off(sync)" : "on")
+                                    + " renderer=" + (effectiveGpu() == null ? "auto" : effectiveGpu()));
         return c;
     }
 

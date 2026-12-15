@@ -193,8 +193,11 @@ final class Toolchain {
 
     /**
      * Parallel compile jobs, the formula of docs/android/prepare.md (« Measurements »): 512 MB per job after a 3 GB
-     * reserve, (MemAvailable - 3 GB) / 512 MB, between 1 and min(5, cores). Passed explicitly (--jobs), so that the
-     * retry after a kill can halve it.
+     * reserve, (MemAvailable - 3 GB) / 512 MB, at least 1, at most 8 and at most the cores -- cores - 1 from 6 cores
+     * up, so an 8-core phone compiles with 7 jobs (6 beside the lifter) instead of the old flat cap of 5, leaving
+     * one core for the app and the system; fewer cores keep what they had. The RAM formula still gates every job
+     * and PrepareMonitor/DeviceGuard still drop jobs when the device is hot. Passed explicitly (--jobs), so that
+     * the retry after a kill can halve it. tools/prepare/compile.py default_jobs is the same formula.
      */
     static int jobs(Context c) {
         return jobsFor(availableRam(c), Runtime.getRuntime().availableProcessors());
@@ -202,7 +205,8 @@ final class Toolchain {
 
     static int jobsFor(long memAvailable, int cores) {
         long byRam = (memAvailable - (3L << 30)) / (512L << 20);
-        return (int)Math.max(1, Math.min(Math.min(5, Math.max(1, cores)), byRam));
+        int byCores = cores >= 6 ? cores - 1 : Math.max(1, cores);
+        return (int)Math.max(1, Math.min(Math.min(8, byCores), byRam));
     }
 
     // ---- Install ------------------------------------------------------------------------------------------------

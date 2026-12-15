@@ -88,8 +88,12 @@ def test_reporter_dedupes(capsys):
     (4.5, 8, 3),
     (5.0, 8, 4),
     (5.5, 8, 5),
-    (12, 8, 5),          # (12 - 3) / 0.5 = 18 -> capped at 5
-    (64, 8, 5),
+    (6.5, 8, 7),         # (6.5 - 3) / 0.5 = 7: an 8-core phone uses cores - 1, not the old cap of 5
+    (12, 8, 7),          # (12 - 3) / 0.5 = 18 -> capped at cores - 1
+    (64, 8, 7),
+    (64, 16, 8),         # and at MAX_JOBS
+    (64, 6, 5),          # 6 cores: 5, what the old cap gave
+    (64, 4, 4),          # fewer cores: all of them, as before
     (12, 2, 2),          # no more jobs than cores
 ])
 def test_default_jobs(avail_gb, cpus, want):

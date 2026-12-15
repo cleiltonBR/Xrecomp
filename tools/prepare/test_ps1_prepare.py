@@ -146,7 +146,7 @@ def test_compile_flags_and_jobs():
     assert [ps1.ps1_opt(o) for o in ("0", "1", "2", "3", "s")] == ["0", "1", "1", "1", "s"]
     flags = ps1.compile_flags(ps1.ps1_opt("2"), ROOT, "/gen")
     assert "-O1" in flags and "-fno-tree-slp-vectorize" in flags and "-O2" not in flags
-    assert cc.default_jobs(3 << 30, 8, ps1.PS1_JOB_RSS, ps1.PS1_RESERVED) == 5
+    assert cc.default_jobs(3 << 30, 8, ps1.PS1_JOB_RSS, ps1.PS1_RESERVED) == 7   # (3-1) GB / 256 MB = 8, capped at cores - 1
     assert cc.default_jobs(int(1.6 * (1 << 30)), 8, ps1.PS1_JOB_RSS, ps1.PS1_RESERVED) == 2
 
 

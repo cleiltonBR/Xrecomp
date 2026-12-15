@@ -235,6 +235,12 @@ final class PrepareRunner {
         status.msg = msg == null ? "" : msg;
         status.eta = -1;
         timings.end();
+        // Where the time went, in the shared log: install/launch are only seen on this side, the Python
+        // steps print their own [PREPARE] lines (tools/prepare/metrics.py).
+        String times = timings.summaryLine();
+        if (!times.isEmpty())
+            logLine(times + " jobs=" + status.jobs + " cores=" + Runtime.getRuntime().availableProcessors()
+                    + " opt=" + status.opt + " attempt=" + status.attempt);
         logLine("=== " + state + (status.code.isEmpty() ? "" : " " + status.code) + ": " + status.msg);
         //noinspection ResultOfMethodCallIgnored
         pgidFile().delete();

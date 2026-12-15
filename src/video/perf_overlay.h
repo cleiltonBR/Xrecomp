@@ -1,6 +1,8 @@
 /* A small performance overlay drawn over the game picture by the Xbox
  * frame-buffer window (fb_present_sdl.c, SDL's renderer) and the consoles'
- * window (host_window.c, GL): FPS, frame time, draws (Xbox), the performance
+ * window (host_window.c, GL): a dark olive plate with a gold left edge, the
+ * FPS figure large, frame time at the right, draws under it (Xbox), a
+ * MEDIA/MIN line over ~10 s with the graphics API (RECOMP_GPU, Xbox), the performance
  * line's figures every console shares (host_perf_line.h, XBA-243: speed, the
  * work per frame and its emulation / drawing split, the worst and slow frames,
  * pictures shown), memory, CPU, battery and temperature, and the title's

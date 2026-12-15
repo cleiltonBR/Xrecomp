@@ -37,6 +37,19 @@
  * submitted and waited on at present, at a read-back a sampled texture
  * needs, and whenever a cache must drop objects the buffer references.
  *
+ * Async shader compilation (RECOMP_GPU_ASYNC_SHADERS, Settings > Graphics,
+ * on unless =0, the same switch as the GLES back end): a new pipeline key
+ * is queued to a worker thread that calls vkCreateGraphicsPipelines off
+ * the draw path (deduplicated by key); a draw/clear whose pipeline is
+ * still compiling is skipped (counted, [SHADER] in the ~10 s heartbeat)
+ * and draws normally once ready, instead of stalling the frame. =0
+ * compiles at the draw, as phase 1 did. Either way pipelines go through
+ * a VkPipelineCache persisted under <save>/shadercache/<title>/
+ * vk-pipelines.bin (header-validated against this device/driver), so
+ * later starts compile less. The small "SHADERS: COMPILING..." badge
+ * (host_shader_progress) reports compiles during gameplay; it never
+ * blocks drawing.
+ *
  * Not yet (phase 2): register combiners and the other texture stages
  * (CAP_PIXEL), vertex programs (CAP_PROGRAM), mip levels and cube/volume
  * textures (level 0 / first face or slice is sampled), border colours
@@ -94,7 +107,12 @@ int nv2a_vk_install_from_env(void)
 #include <vulkan/vulkan.h>
 
 #include <dlfcn.h>
+#include <pthread.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
+
+#include "platform/host_shader_progress.h"   /* the shader badge (XBA-314) */
 
 #include "nv2a_backend.h"
 #include "nv2a_vk_shaders.h"
@@ -187,6 +205,9 @@ typedef struct {
     PFN_vkDestroyPipelineLayout DestroyPipelineLayout;
     PFN_vkCreateGraphicsPipelines CreateGraphicsPipelines;
     PFN_vkDestroyPipeline DestroyPipeline;
+    PFN_vkCreatePipelineCache CreatePipelineCache;
+    PFN_vkDestroyPipelineCache DestroyPipelineCache;
+    PFN_vkGetPipelineCacheData GetPipelineCacheData;
     PFN_vkCreateDescriptorSetLayout CreateDescriptorSetLayout;
     PFN_vkDestroyDescriptorSetLayout DestroyDescriptorSetLayout;
     PFN_vkCreateDescriptorPool CreateDescriptorPool;
@@ -513,9 +534,11 @@ typedef struct {
     uint32_t cull_mode, front_face, color_mask, poly_offset, has_color;
 } PipeKey;
 
+enum { PIPE_READY, PIPE_PENDING, PIPE_FAILED };
 typedef struct {
     PipeKey key;
-    VkPipeline pipe;
+    VkPipeline pipe;          /* valid when state == PIPE_READY */
+    int state;                /* atomic: the worker publishes READY/FAILED */
 } PipeEnt;
 
 static struct {
@@ -555,6 +578,20 @@ static struct {
     int nsamplers;
     PipeEnt pipes[VK_MAX_PIPE];
     int npipes;
+    VkPipelineCache pipe_cache;
+    int pipe_cache_ready;     /* cache object created (lazy, first pipeline) */
+    int pipe_cache_dirty;     /* new pipelines since the last save (atomic) */
+    char pipe_cache_path[1024];
+    uint32_t vendor_id, device_id;
+    uint8_t cache_uuid[VK_UUID_SIZE];
+    int async_shaders;        /* RECOMP_GPU_ASYNC_SHADERS != 0 */
+    pthread_t pipe_worker;
+    int pipe_worker_on, pipe_worker_quit;
+    pthread_mutex_t pipe_mu;
+    pthread_cond_t pipe_cv;   /* queue non-empty / pending drained */
+    int pipe_queue[VK_MAX_PIPE];
+    int pipe_qhead, pipe_qtail, pipe_qcount;
+    int pipe_pending;         /* queued + compiling (atomic) */
     VkImg white;
     int white_ready;
     uint32_t frame;
@@ -562,6 +599,11 @@ static struct {
     struct {
         uint32_t draws, tris, clears, tex_uploads, pipes_new, readbacks;
         uint32_t flushes, frames, tex_failed;
+        uint32_t pipe_queued, pipe_skips;             /* draw thread */
+        uint32_t present_ok, present_no_rt, present_seed, present_fail;
+        uint32_t present_nonblack, present_black;
+        uint32_t pipe_async_done, pipe_sync, pipe_failed;  /* atomic */
+        uint32_t pipe_compile_ms, pipe_compile_max_ms;     /* atomic */
     } st;
 } S;
 
@@ -1837,11 +1879,14 @@ static void pipe_key(const Nv2aRenderState *rs, uint32_t bpp, int has_color,
         k->cull_mode = rs->cull_face == 0x404 ? VK_CULL_MODE_FRONT_BIT
                      : rs->cull_face == 0x405 ? VK_CULL_MODE_BACK_BIT
                                               : VK_CULL_MODE_FRONT_AND_BACK;
-        /* Surface rows are framebuffer rows here (no vertical mirror as
-         * in GL), so the title's front face is used as set. */
+        /* The title's front face is in surface coordinates (y down);
+         * Vulkan's signed area in framebuffer coordinates flips it, as
+         * GL's window coordinates do (nv2a_gl.c glFrontFace(ff) with ff
+         * inverted). Without the flip every culled triangle is dropped
+         * and the picture is the clear colour: black (v17 device test). */
         k->front_face = rs->front_face == 0x901
-                            ? VK_FRONT_FACE_COUNTER_CLOCKWISE
-                            : VK_FRONT_FACE_CLOCKWISE;
+                            ? VK_FRONT_FACE_CLOCKWISE
+                            : VK_FRONT_FACE_COUNTER_CLOCKWISE;
     }
     k->color_mask = ((cm & 0x00010000u) ? VK_COLOR_COMPONENT_R_BIT : 0)
                   | ((cm & 0x00000100u) ? VK_COLOR_COMPONENT_G_BIT : 0)
@@ -1851,7 +1896,16 @@ static void pipe_key(const Nv2aRenderState *rs, uint32_t bpp, int has_color,
     k->poly_offset = rs->poly_offset_fill != 0;
 }
 
-static VkPipeline pipeline_get(const PipeKey *k)
+static uint32_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+/* Create the pipeline for key k (either thread; the fixed objects it
+ * reads are immutable after install). NULL on failure. */
+static VkPipeline pipeline_create(const PipeKey *k)
 {
     VkPipelineShaderStageCreateInfo stages[2];
     VkVertexInputBindingDescription binding;
@@ -1874,18 +1928,8 @@ static VkPipeline pipeline_get(const PipeKey *k)
     VkPipelineDynamicStateCreateInfo dyn_ci;
     VkGraphicsPipelineCreateInfo ci;
     VkPipeline pipe;
-    int i;
+    uint32_t t0 = now_ms(), elapsed;
 
-    for (i = 0; i < S.npipes; i++)
-        if (memcmp(&S.pipes[i].key, k, sizeof *k) == 0)
-            return S.pipes[i].pipe;
-    if (S.npipes >= VK_MAX_PIPE) {
-        flush_submit_wait();
-        for (i = 0; i < S.npipes; i++)
-            A.DestroyPipeline(S.device, S.pipes[i].pipe, NULL);
-        S.npipes = 0;
-        fprintf(stderr, "  [GPUVK] pipeline cache full: dropped\n");
-    }
     memset(stages, 0, sizeof stages);
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -1975,14 +2019,258 @@ static VkPipeline pipeline_get(const PipeKey *k)
     ci.layout = S.pipe_layout;
     ci.renderPass = k->has_color ? S.rp_color_depth : S.rp_depth_only;
     ci.subpass = 0;
-    if (A.CreateGraphicsPipelines(S.device, VK_NULL_HANDLE, 1, &ci, NULL,
-                                  &pipe) != VK_SUCCESS)
+    if (A.CreateGraphicsPipelines(S.device, S.pipe_cache, 1, &ci, NULL,
+                                  &pipe) != VK_SUCCESS) {
+        __atomic_fetch_add(&S.st.pipe_failed, 1, __ATOMIC_RELAXED);
         return VK_NULL_HANDLE;
-    S.pipes[S.npipes].key = *k;
-    S.pipes[S.npipes].pipe = pipe;
-    S.npipes++;
-    S.st.pipes_new++;
+    }
+    elapsed = now_ms() - t0;
+    __atomic_fetch_add(&S.st.pipe_compile_ms, elapsed, __ATOMIC_RELAXED);
+    for (;;) {
+        uint32_t cur = __atomic_load_n(&S.st.pipe_compile_max_ms,
+                                       __ATOMIC_RELAXED);
+        if (elapsed <= cur || __atomic_compare_exchange_n(
+                &S.st.pipe_compile_max_ms, &cur, elapsed, 0,
+                __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            break;
+    }
+    __atomic_store_n(&S.pipe_cache_dirty, 1, __ATOMIC_RELAXED);
+    host_shader_progress_live();    /* the badge: "COMPILING... (n)" */
     return pipe;
+}
+
+
+/* ---- pipeline cache on disk + async compilation ------------------------- */
+
+extern const char *xbox_path_save_dir_utf8(void);
+
+static uint32_t vk_title_id(void)
+{
+    uint32_t cert = 0, id = 0;
+    memcpy(&cert, guest(0x00010118u), 4);
+    if (cert < 0x00010000u || cert >= 0x04000000u)
+        return 0;
+    memcpy(&id, guest(cert + 8), 4);
+    return id;
+}
+
+static void mkdir_p(char *path)
+{
+    char *c;
+    for (c = path + 1; *c; c++)
+        if (*c == '/') {
+            *c = 0;
+            mkdir(path, 0777);
+            *c = '/';
+        }
+    mkdir(path, 0777);
+}
+
+/* The VkPipelineCache, created on the first pipeline (the title id and
+ * save dir are known by then): seeded from vk-pipelines.bin when its
+ * header matches this device/driver, empty otherwise. Draw thread only. */
+static void pipe_cache_init(void)
+{
+    VkPipelineCacheCreateInfo ci;
+    const char *save;
+    void *data = NULL;
+    size_t size = 0;
+    FILE *f;
+
+    if (S.pipe_cache_ready)
+        return;
+    S.pipe_cache_ready = 1;
+    save = xbox_path_save_dir_utf8();
+    if (save && save[0]) {
+        char dir[1024];
+        snprintf(dir, sizeof dir, "%s/shadercache/%08X", save,
+                 vk_title_id());
+        mkdir_p(dir);
+        snprintf(S.pipe_cache_path, sizeof S.pipe_cache_path,
+                 "%s/vk-pipelines.bin", dir);
+        f = fopen(S.pipe_cache_path, "rb");
+        if (f) {
+            fseek(f, 0, SEEK_END);
+            long n = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            if (n >= 32 && n <= (64L << 20)
+                && (data = malloc((size_t)n)) != NULL
+                && fread(data, 1, (size_t)n, f) == (size_t)n) {
+                const uint32_t *h = (const uint32_t *)data;
+                /* VkPipelineCacheHeaderVersionOne: size, version,
+                 * vendorID, deviceID, pipelineCacheUUID. */
+                if (h[0] == 32 && h[1] == VK_PIPELINE_CACHE_HEADER_VERSION_ONE
+                    && h[2] == S.vendor_id && h[3] == S.device_id
+                    && memcmp((const uint8_t *)data + 16, S.cache_uuid,
+                              VK_UUID_SIZE) == 0)
+                    size = (size_t)n;
+                else
+                    fprintf(stderr, "  [SHADER] vk pipeline cache %s:"
+                                    " another device/driver, ignored\n",
+                            S.pipe_cache_path);
+            }
+            fclose(f);
+            if (!size) {
+                free(data);
+                data = NULL;
+            }
+        }
+    }
+    memset(&ci, 0, sizeof ci);
+    ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    ci.initialDataSize = size;
+    ci.pInitialData = data;
+    if (A.CreatePipelineCache(S.device, &ci, NULL, &S.pipe_cache)
+            != VK_SUCCESS)
+        S.pipe_cache = VK_NULL_HANDLE;
+    fprintf(stderr, "  [SHADER] vk pipeline cache %s (%zu bytes loaded)\n",
+            S.pipe_cache_path[0] ? S.pipe_cache_path : "(memory only)",
+            size);
+    free(data);
+}
+
+/* Persist the cache (worker when its queue drains, the draw thread in
+ * sync mode / teardown after the worker joined). */
+static void pipe_cache_save(void)
+{
+    size_t size = 0;
+    void *data;
+    char tmp[1088];
+    FILE *f;
+
+    if (!S.pipe_cache || !S.pipe_cache_path[0]
+        || !__atomic_exchange_n(&S.pipe_cache_dirty, 0, __ATOMIC_RELAXED))
+        return;
+    if (A.GetPipelineCacheData(S.device, S.pipe_cache, &size, NULL)
+            != VK_SUCCESS || !size
+        || (data = malloc(size)) == NULL)
+        return;
+    if (A.GetPipelineCacheData(S.device, S.pipe_cache, &size, data)
+            == VK_SUCCESS) {
+        snprintf(tmp, sizeof tmp, "%s.tmp", S.pipe_cache_path);
+        f = fopen(tmp, "wb");
+        if (f) {
+            int ok = fwrite(data, 1, size, f) == size;
+            fclose(f);
+            if (ok)
+                rename(tmp, S.pipe_cache_path);
+            else
+                unlink(tmp);
+        }
+    }
+    free(data);
+}
+
+static void *pipe_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        int idx;
+        PipeKey key;
+        VkPipeline pipe;
+        pthread_mutex_lock(&S.pipe_mu);
+        while (!S.pipe_qcount && !S.pipe_worker_quit)
+            pthread_cond_wait(&S.pipe_cv, &S.pipe_mu);
+        if (S.pipe_worker_quit && !S.pipe_qcount) {
+            pthread_mutex_unlock(&S.pipe_mu);
+            break;
+        }
+        idx = S.pipe_queue[S.pipe_qhead];
+        S.pipe_qhead = (S.pipe_qhead + 1) % VK_MAX_PIPE;
+        S.pipe_qcount--;
+        key = S.pipes[idx].key;
+        pthread_mutex_unlock(&S.pipe_mu);
+        pipe = pipeline_create(&key);
+        S.pipes[idx].pipe = pipe;
+        __atomic_store_n(&S.pipes[idx].state,
+                         pipe ? PIPE_READY : PIPE_FAILED,
+                         __ATOMIC_RELEASE);
+        if (pipe)
+            __atomic_fetch_add(&S.st.pipe_async_done, 1, __ATOMIC_RELAXED);
+        pthread_mutex_lock(&S.pipe_mu);
+        if (__atomic_sub_fetch(&S.pipe_pending, 1, __ATOMIC_RELAXED) == 0)
+            pthread_cond_broadcast(&S.pipe_cv);
+        pthread_mutex_unlock(&S.pipe_mu);
+        if (!__atomic_load_n(&S.pipe_pending, __ATOMIC_RELAXED))
+            pipe_cache_save();
+    }
+    return NULL;
+}
+
+/* Wait for every queued compile (cache-full drop, teardown). */
+static void pipe_drain(void)
+{
+    if (!S.pipe_worker_on)
+        return;
+    pthread_mutex_lock(&S.pipe_mu);
+    while (__atomic_load_n(&S.pipe_pending, __ATOMIC_RELAXED) > 0)
+        pthread_cond_wait(&S.pipe_cv, &S.pipe_mu);
+    pthread_mutex_unlock(&S.pipe_mu);
+}
+
+static void pipe_worker_stop(void)
+{
+    if (!S.pipe_worker_on)
+        return;
+    pipe_drain();
+    pthread_mutex_lock(&S.pipe_mu);
+    S.pipe_worker_quit = 1;
+    pthread_cond_broadcast(&S.pipe_cv);
+    pthread_mutex_unlock(&S.pipe_mu);
+    pthread_join(S.pipe_worker, NULL);
+    S.pipe_worker_on = 0;
+}
+
+/* The pipeline for k: ready now, or NULL -- still compiling on the worker
+ * (async on: the caller skips this draw/clear, counted) or creation
+ * failed. Deduplicated by key: one job per key, however many draws ask. */
+static VkPipeline pipeline_get(const PipeKey *k)
+{
+    int i;
+
+    pipe_cache_init();
+    for (i = 0; i < S.npipes; i++)
+        if (memcmp(&S.pipes[i].key, k, sizeof *k) == 0) {
+            int st = __atomic_load_n(&S.pipes[i].state,
+                                     __ATOMIC_ACQUIRE);
+            if (st == PIPE_READY)
+                return S.pipes[i].pipe;
+            if (st == PIPE_PENDING)
+                S.st.pipe_skips++;
+            return VK_NULL_HANDLE;
+        }
+    if (S.npipes >= VK_MAX_PIPE) {
+        pipe_drain();
+        flush_submit_wait();
+        for (i = 0; i < S.npipes; i++)
+            if (S.pipes[i].pipe)
+                A.DestroyPipeline(S.device, S.pipes[i].pipe, NULL);
+        S.npipes = 0;
+        fprintf(stderr, "  [GPUVK] pipeline cache full: dropped\n");
+    }
+    i = S.npipes++;
+    S.pipes[i].key = *k;
+    S.pipes[i].pipe = VK_NULL_HANDLE;
+    if (S.async_shaders && S.pipe_worker_on) {
+        S.pipes[i].state = PIPE_PENDING;
+        pthread_mutex_lock(&S.pipe_mu);
+        S.pipe_queue[S.pipe_qtail] = i;
+        S.pipe_qtail = (S.pipe_qtail + 1) % VK_MAX_PIPE;
+        S.pipe_qcount++;
+        __atomic_fetch_add(&S.pipe_pending, 1, __ATOMIC_RELAXED);
+        pthread_cond_signal(&S.pipe_cv);
+        pthread_mutex_unlock(&S.pipe_mu);
+        S.st.pipe_queued++;
+        S.st.pipe_skips++;          /* this draw goes without it */
+        S.st.pipes_new++;
+        return VK_NULL_HANDLE;
+    }
+    S.pipes[i].pipe = pipeline_create(k);
+    S.pipes[i].state = S.pipes[i].pipe ? PIPE_READY : PIPE_FAILED;
+    if (S.pipes[i].pipe)
+        __atomic_fetch_add(&S.st.pipe_sync, 1, __ATOMIC_RELAXED);
+    S.st.pipes_new++;
+    return S.pipes[i].pipe;
 }
 
 /* ---- the back end ---------------------------------------------------------- */
@@ -1991,6 +2279,7 @@ typedef struct {
     float surf[2], tex[2], zmax_recip;
     uint32_t alpha_func;
     float alpha_ref;
+    uint32_t has_tex;   /* a real stage-0 texture (not the white stand-in) */
 } PushConst;
 
 static void set_view_scissor(const Nv2aSurface *s, uint32_t tw, uint32_t th)
@@ -2299,6 +2588,7 @@ static void vk_draw(const Nv2aSurface *s, const Nv2aBatch *b)
                                                            : 16777215.0f);
     pc.alpha_func = rs->alpha_test_enable ? rs->alpha_func : 0x207;
     pc.alpha_ref = (float)(rs->alpha_ref & 0xFF) / 255.0f;
+    pc.has_tex = tex != NULL;
     A.CmdPushConstants(S.cmd, S.pipe_layout,
                        VK_SHADER_STAGE_VERTEX_BIT
                            | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -2319,16 +2609,38 @@ static int vk_present(const Nv2aPresentSurface *now, int sync,
     *ready = *now;
     ready->host_px = NULL;
     ready->host_w = ready->host_h = ready->host_pitch = ready->host_format = 0;
-    if (!rt)
+    if (!rt) {
+        S.st.present_no_rt++;
         return 1;             /* not a GPU target: guest memory is current */
+    }
     rt_cpu_check(rt, 1);
     if (rt->seed) {
         /* Never drawn into: guest memory already holds the frame. */
+        S.st.present_seed++;
         return 1;
     }
     px = readback_pixels(rt);         /* submit + fence wait + read-back */
-    if (!px)
+    if (!px) {
+        S.st.present_fail++;
         return 1;
+    }
+    S.st.present_ok++;
+    {
+        /* Is the read-back itself black? Sampled (every 16th pixel), so
+         * the log separates a rendering black (cull/diffuse/depth) from
+         * a post-chain black (LSFG/upscale/CAS over good pixels). */
+        size_t i, n = (size_t)rt->w * rt->h;
+        int any = 0;
+        for (i = 0; i < n; i += 16)
+            if (px[i * 4] | px[i * 4 + 1] | px[i * 4 + 2]) {
+                any = 1;
+                break;
+            }
+        if (any)
+            S.st.present_nonblack++;
+        else
+            S.st.present_black++;
+    }
     rt_store_guest(rt, px);
     snap_refresh(rt->va, rt_guest_len(rt));
     rt->dirty = 0;
@@ -2356,6 +2668,24 @@ static void vk_flip(void)
                 S.frame, S.st.draws, S.st.tris, S.st.clears,
                 S.st.tex_uploads, S.st.tex_failed, S.st.pipes_new,
                 S.npipes, S.st.readbacks, S.st.flushes);
+        if (S.st.pipe_queued || S.st.pipe_async_done || S.st.pipe_sync
+            || S.st.pipe_skips || S.st.pipe_failed)
+            fprintf(stderr, "  [SHADER] api=Vulkan async=%s queued=%u"
+                            " compiled_gameplay=%u compiled_warmup=0"
+                            " compiled_sync=%u pending=%d draws_skipped=%u"
+                            " failed=%u compile_ms=%u compile_max_ms=%u"
+                            " (last 600 frames)\n",
+                    S.async_shaders && S.pipe_worker_on ? "worker" : "off",
+                    S.st.pipe_queued, S.st.pipe_async_done, S.st.pipe_sync,
+                    __atomic_load_n(&S.pipe_pending, __ATOMIC_RELAXED),
+                    S.st.pipe_skips, S.st.pipe_failed,
+                    S.st.pipe_compile_ms, S.st.pipe_compile_max_ms);
+        fprintf(stderr, "  [GPUVK] present ok=%u nonblack=%u black=%u"
+                        " no_rt=%u seed=%u fail=%u (last 600 frames)\n",
+                S.st.present_ok, S.st.present_nonblack, S.st.present_black,
+                S.st.present_no_rt, S.st.present_seed, S.st.present_fail);
+        if (!S.pipe_worker_on)
+            pipe_cache_save();      /* sync mode: persist from here */
         memset(&S.st, 0, sizeof S.st);
     }
 }
@@ -2531,6 +2861,9 @@ static const char *probe_create(PFN_vkGetInstanceProcAddr gipa)
             best = (int)i;
             best_family = (uint32_t)family;
             S.max_dim = props.limits.maxImageDimension2D;
+            S.vendor_id = props.vendorID;
+            S.device_id = props.deviceID;
+            memcpy(S.cache_uuid, props.pipelineCacheUUID, VK_UUID_SIZE);
             snprintf(s_device_name, sizeof s_device_name, "%s",
                      props.deviceName);
         }
@@ -2617,6 +2950,9 @@ static const char *probe_create(PFN_vkGetInstanceProcAddr gipa)
     LOAD_DEV(DestroyPipelineLayout);
     LOAD_DEV(CreateGraphicsPipelines);
     LOAD_DEV(DestroyPipeline);
+    LOAD_DEV(CreatePipelineCache);
+    LOAD_DEV(DestroyPipelineCache);
+    LOAD_DEV(GetPipelineCacheData);
     LOAD_DEV(CreateDescriptorSetLayout);
     LOAD_DEV(DestroyDescriptorSetLayout);
     LOAD_DEV(CreateDescriptorPool);
@@ -2652,6 +2988,8 @@ static void teardown(void)
 
     if (!S.device)
         return;
+    pipe_worker_stop();
+    pipe_cache_save();
     A.DeviceWaitIdle(S.device);
     for (i = 0; i < VK_MAX_RT; i++)
         if (S.rt[i].img.image || S.rt[i].snap)
@@ -2663,7 +3001,10 @@ static void teardown(void)
         if (S.tex[i].bytes)
             tex_drop_entry(&S.tex[i]);
     for (i = 0; i < S.npipes; i++)
-        A.DestroyPipeline(S.device, S.pipes[i].pipe, NULL);
+        if (S.pipes[i].pipe)
+            A.DestroyPipeline(S.device, S.pipes[i].pipe, NULL);
+    if (S.pipe_cache)
+        A.DestroyPipelineCache(S.device, S.pipe_cache, NULL);
     for (i = 0; i < S.nsamplers; i++)
         A.DestroySampler(S.device, S.samplers[i].sampler, NULL);
     img_destroy(&S.white);
@@ -2914,6 +3255,21 @@ int nv2a_vk_install_from_env(void)
         vkd_done("ok");
     S.bilinear = env_or_null("RECOMP_TEX_BILINEAR")
               && strcmp(getenv("RECOMP_TEX_BILINEAR"), "0") != 0;
+    {
+        const char *ae = getenv("RECOMP_GPU_ASYNC_SHADERS");
+        S.async_shaders = !(ae && strcmp(ae, "0") == 0);
+        pthread_mutex_init(&S.pipe_mu, NULL);
+        pthread_cond_init(&S.pipe_cv, NULL);
+        if (S.async_shaders
+            && pthread_create(&S.pipe_worker, NULL, pipe_worker, NULL) == 0)
+            S.pipe_worker_on = 1;
+        fprintf(stderr, "  [SHADER] async=%s api=Vulkan worker=%s"
+                        " (RECOMP_GPU_ASYNC_SHADERS=%s; draws whose pipeline"
+                        " is still compiling are skipped, counted in the"
+                        " heartbeat)\n",
+                S.async_shaders && S.pipe_worker_on ? "on" : "off",
+                S.pipe_worker_on ? "on" : "off", ae ? ae : "unset");
+    }
     fprintf(stderr, "  [DRIVER] api=Vulkan selected=%s applied=%s"
                     " driverName=%s driverInfo=%s device=%s\n",
             selected, applied ? "yes" : "no", s_driver_name, s_driver_info,

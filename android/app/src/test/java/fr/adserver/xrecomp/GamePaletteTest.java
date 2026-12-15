@@ -101,12 +101,12 @@ public class GamePaletteTest {
     public void blueImageGivesPeriwinkle() {
         GamePalette.Palette p = solidPalette(40, 80, 220);
         assertEquals(265.9, p.accentHue, 0.05);
-        assertEquals(0xFFA7C2FF, p.colors[GamePalette.ACCENT]);
-        assertEquals(0xFF4864A9, p.colors[GamePalette.ACCENT_DEEP]);
-        assertEquals(0xFF24304E, p.colors[GamePalette.ACCENT_FACE]);
-        assertEquals(0xFF0D1016, p.colors[GamePalette.BG_TOP]);
-        assertEquals(0xE6121620, p.colors[GamePalette.PANEL]);
-        assertEquals(0x66283040, p.colors[GamePalette.LINE_SOFT]);
+        assertEquals(0xFF96B5FF, p.colors[GamePalette.ACCENT]);
+        assertEquals(0xFF5A80E1, p.colors[GamePalette.ACCENT_DEEP]);
+        assertEquals(0xFF253354, p.colors[GamePalette.ACCENT_FACE]);
+        assertEquals(0xFF0F131A, p.colors[GamePalette.BG_TOP]);
+        assertEquals(0xE6141822, p.colors[GamePalette.PANEL]);
+        assertEquals(0x402E3649, p.colors[GamePalette.LINE_SOFT]);
         assertEquals(p.colors[GamePalette.BG_TOP], p.colors[GamePalette.GLYPH_INK]);
         assertFalse(p.fallback);
         assertTrue(Double.isNaN(p.secondHue));
@@ -116,14 +116,14 @@ public class GamePaletteTest {
     public void orangeImageKeepsItsOrange() {
         GamePalette.Palette p = solidPalette(240, 130, 20);
         assertEquals(56.4, p.accentHue, 0.05);
-        assertEquals(0xFFFFAE72, p.colors[GamePalette.ACCENT]);
+        assertEquals(0xFFFF9B4C, p.colors[GamePalette.ACCENT]);
     }
 
     @Test
     public void redAccentIsPushedAwayFromError() {
         GamePalette.Palette p = solidPalette(230, 30, 30);
         assertEquals(46.0, p.accentHue, 0.05);
-        assertEquals(0xFFFFAC85, p.colors[GamePalette.ACCENT]);
+        assertEquals(0xFFFF9968, p.colors[GamePalette.ACCENT]);
         assertTrue(GamePalette.hueDistance(p.accentHue, GamePalette.ERROR_HUE) >= GamePalette.ERROR_AVOID_DEG - 1e-9);
     }
 

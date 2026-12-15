@@ -136,7 +136,7 @@ def test_compile_flags_and_jobs():
     flags = n64.compile_flags(n64.lifted_opt("2"), ROOT, "/gen")
     assert "-O2" in flags and "-fno-tree-slp-vectorize" in flags and "-O1" not in flags
     assert "-I" + os.path.join(ROOT, "consoles", "n64", "runtime") in flags and "-I/gen" in flags
-    assert cc.default_jobs(3 << 30, 8, n64.JOB_RSS, n64.RESERVED) == 5
+    assert cc.default_jobs(3 << 30, 8, n64.JOB_RSS, n64.RESERVED) == 7   # (3-1) GB / 256 MB = 8, capped at cores - 1
 
 
 def test_check_refuses(tmp_path):

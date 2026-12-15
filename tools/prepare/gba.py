@@ -482,6 +482,12 @@ class Run:
                                          log=self.log, on_progress=prog, limit=limit, stats=self.compile_stats,
                                          early=getattr(self, "early", None))
         self.early = None
+        # [PREPARE] (metrics.Steps): what the compile step's time was made of on this device.
+        print("[PREPARE] compile jobs=%d cores=%s arquivos=%d compilados=%d cache=%d durante_lift=%d "
+              "held_ms=%d hashed=%d" % (jobs, os.cpu_count(), len(sources), n, len(sources) - n,
+                                        self.compile_stats.get("early", 0),
+                                        round(self.compile_stats.get("held_s", 0) * 1000),
+                                        self.compile_stats.get("hashed", 0)), flush=True)
         self.rep.progress(4, 100, "%d files, %d compiled%s" % (len(sources), n, self.early_note()))
 
     def tools_peak(self):
