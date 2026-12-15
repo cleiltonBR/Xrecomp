@@ -8587,13 +8587,19 @@ void nv2a_pb_exec_report(void)
                 __attribute__((weak));
             extern void mcpx_apu_snd_state_log(void)
                 __attribute__((weak));
-            fprintf(stderr, "[GPU] %.2f fps (%u flips) loop_notify=%llu coalesced=%llu%c",
+            fprintf(stderr, "[GPU] %.2f fps (%u flips) loop_notify=%llu coalesced=%llu"
+                            " drv_api=%s vkdrv_env=%s%c",
                     (s_gpu.flips - last_flips) * 1000.0 / (now - last_ms),
                     s_gpu.flips,
                     mcpx_apu_loop_notify_count
                         ? mcpx_apu_loop_notify_count() : 0ull,
                     mcpx_apu_loop_coalesced_count
-                        ? mcpx_apu_loop_coalesced_count() : 0ull, 10);
+                        ? mcpx_apu_loop_coalesced_count() : 0ull,
+                    /* Diag v16 heartbeat summary: Xbox renders GLES (or the
+                     * CPU rasteriser); the custom Vulkan driver env is only
+                     * ever set for the N64 Vulkan renderer. */
+                    backend_draws() ? "GLES" : "CPU-rasteriser",
+                    getenv("RECOMP_VK_DRIVER_DIR") ? "present" : "absent", 10);
             /* Diag v8: consumption sample ([SND] slot valid/status on
              * both candidate pages + the guest GetStatus word). */
             if (mcpx_apu_snd_state_log)

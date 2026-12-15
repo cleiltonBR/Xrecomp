@@ -593,6 +593,18 @@ static int ensure_init(void)
             (const char *)glGetString(GL_RENDERER),
             (const char *)glGetString(GL_VERSION),
             (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION));
+    /* Diag v16: one line that settles the custom-driver question for an Xbox
+     * title: the API is GLES on the system GL driver, and the custom Vulkan
+     * driver env (set only for the N64 Vulkan renderer) is absent here, so a
+     * Turnip selection is neither loaded nor able to affect this picture. */
+    fprintf(stderr, "  [DRIVER] recomp_gpu=%s resolved=GPU api=GLES"
+                    " gl_renderer=%s version=%s"
+                    " vk_custom_env=%s applied=%s\n",
+            getenv("RECOMP_GPU") ? getenv("RECOMP_GPU") : "auto",
+            (const char *)glGetString(GL_RENDERER),
+            (const char *)glGetString(GL_VERSION),
+            getenv("RECOMP_VK_DRIVER_DIR") ? "present" : "absent",
+            getenv("RECOMP_VK_DRIVER_DIR") ? "unknown" : "no");
     s_s3tc = has_ext("GL_EXT_texture_compression_s3tc")
           && !(getenv("RECOMP_GPU_S3TC") && !env_on("RECOMP_GPU_S3TC"));
     s_depth_clamp = !NV2A_GL_ES || has_ext("GL_EXT_depth_clamp");

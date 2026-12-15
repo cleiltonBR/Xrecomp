@@ -1068,8 +1068,9 @@ static HRESULT __stdcall d3d_CreateDevice(IDirect3D8 *s, UINT adapter, DWORD dev
     SDL_GL_MakeCurrent(g.window, g.glctx);
     SDL_GL_SetSwapInterval(1);
 
-    fprintf(stderr, "[d3d8_gl] GL %s / GLSL %s\n",
-            glGetString(GL_VERSION), glGetString(GL_SHADING_LANGUAGE_VERSION));
+    fprintf(stderr, "[d3d8_gl] GL %s / GLSL %s renderer=%s\n",
+            glGetString(GL_VERSION), glGetString(GL_SHADING_LANGUAGE_VERSION),
+            glGetString(GL_RENDERER));
 
     init_gl_pipeline();
 

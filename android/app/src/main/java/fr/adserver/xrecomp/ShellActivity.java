@@ -355,11 +355,24 @@ public class ShellActivity extends SDLActivity {
             }
         }
         if (n64)
-            Log.i(LauncherActivity.TAG, "shell: vulkan driver " + (d == null ? "system"
-                                        : d.name + " (" + d.id + ")"
-                                          + (drivers.failedLastStart(d.id) ? ", failed at the last start" : ""))
+            Log.i(LauncherActivity.TAG, "shell: [DRIVER] console=n64 selected=" + (d == null ? "system"
+                                        : d.name + " (" + d.id + ", lib " + d.libraryName + ")")
+                                        + " applied=" + (d == null ? "no (system driver)" : "yes, via libadrenotools")
+                                        + (d != null && drivers.failedLastStart(d.id) ? ", failed at the last start" : "")
                                         + (own == null ? " (as in Settings)" : " (the game's own choice)")
                                         + ", game " + tid);
+        else {
+            // Diag v16: an Xbox title never receives the custom Vulkan driver (applyVkDriver resolves it
+            // only for N64) and its renderer is GLES (nv2a_gl/d3d8_gl, the system GL driver), so a Turnip
+            // selection cannot change its picture. Say so in the log instead of staying silent: the
+            // selection being shown in Settings is not proof it is loaded or in use for this game.
+            VkDrivers.Driver sel = drivers.active();
+            Log.i(LauncherActivity.TAG, "shell: [DRIVER] console=" + (tid == null ? "none" : "xbox")
+                                        + " selected=" + (sel == null ? "system"
+                                            : sel.name + " (" + sel.id + ", lib " + sel.libraryName + ")")
+                                        + " applied=no reason=custom-vulkan-driver-only-for-n64-vulkan-renderer"
+                                        + " renderer=GLES(system GL driver) game=" + tid);
+        }
     }
 
     /**
