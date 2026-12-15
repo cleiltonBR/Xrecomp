@@ -625,6 +625,10 @@ int64_t apu_starve_step(ApuStarve *s, int64_t now_us, uint64_t played,
  * voices, the spells of them, and the longest spell; read and cleared. */
 void apu_health_flush(void);
 void mcpx_apu_vp_dry_take(unsigned *frames, unsigned *spells, unsigned *max_frames);
+/* v17 anti-crackling: count hard-clamp saturations (downmix in apu_dsp.c,
+ * mix_into / software mixer in apu_core.c). Counting only, no timbre
+ * change; read back in the [AUD] heartbeat line. */
+void mcpx_apu_clip_add(unsigned n);
 
 /* Save states (XBA-248, apu_savestate.c): the software mixer's play
  * positions, and the host side started afresh after a load (the monitor

@@ -8604,6 +8604,33 @@ void nv2a_pb_exec_report(void)
              * both candidate pages + the guest GetStatus word). */
             if (mcpx_apu_snd_state_log)
                 mcpx_apu_snd_state_log();
+            /* v17 anti-crackling: one compact [AUD] line per heartbeat
+             * (lifetime copies, so the [APU] health window is never
+             * consumed by reading them). buf=512x6 proves the Android
+             * cushion; underruns/q_min/gap say whether the device still
+             * starves; clip/fadeins separate hard-clamp distortion and
+             * post-silence restarts from starvation. Weak, as above. */
+            {
+                extern void mcpx_apu_aud_snapshot(
+                    int *, int *, int *, unsigned *,
+                    unsigned long long *, unsigned long long *,
+                    unsigned long long *, unsigned long long *)
+                    __attribute__((weak));
+                if (mcpx_apu_aud_snapshot) {
+                    int buf = 0, cnt = 0, q_min = -1;
+                    unsigned underruns = 0;
+                    unsigned long long gap_us = 0, dropped = 0;
+                    unsigned long long clip = 0, fadeins = 0;
+                    mcpx_apu_aud_snapshot(&buf, &cnt, &q_min, &underruns,
+                                          &gap_us, &dropped, &clip,
+                                          &fadeins);
+                    fprintf(stderr, "[AUD] buf=%dx%d q_min=%d underruns=%u"
+                                    " gap_max_ms=%.1f dropped=%llu"
+                                    " clip=%llu fadeins=%llu%c",
+                            buf, cnt, q_min, underruns, gap_us / 1000.0,
+                            dropped, clip, fadeins, 10);
+                }
+            }
             /* Diag v15: cutscene-stall snapshot ([CUT] threads/IO/pad). */
             {
                 extern void xbox_cut_state_log(void)

@@ -446,19 +446,23 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
     if (d->monitor.point != MCPX_APU_DEBUG_MON_VP) {
         apu_mix_frame(apu_mix_mode(), (const float (*)[APU_MIX_SAMPLES])mixbins,
                       reverb_for_frame(), out);
+        unsigned clipped = 0;
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
             float left = out[i][0], right = out[i][1];
-            /* Clamp to [-1, 1] range */
-            if (left > 1.0f) left = 1.0f;
-            if (left < -1.0f) left = -1.0f;
-            if (right > 1.0f) right = 1.0f;
-            if (right < -1.0f) right = -1.0f;
+            /* Clamp to [-1, 1] range (saturations counted, v17; the
+             * hard clamp itself is unchanged -- no soft-clip) */
+            if (left > 1.0f)   { left = 1.0f;   clipped++; }
+            if (left < -1.0f)  { left = -1.0f;  clipped++; }
+            if (right > 1.0f)  { right = 1.0f;  clipped++; }
+            if (right < -1.0f) { right = -1.0f; clipped++; }
 
             /* Convert to 16-bit and write (not accumulate) into frame buffer.
              * Each of the 8 sub-frames writes its own 32-sample slice. */
             d->monitor.frame_buf[off + i][0] = (int16_t)(left * 32767.0f);
             d->monitor.frame_buf[off + i][1] = (int16_t)(right * 32767.0f);
         }
+        if (clipped)
+            mcpx_apu_clip_add(clipped);
     }
 
     g_dbg.gp.cycles = 0;

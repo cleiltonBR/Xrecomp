@@ -158,9 +158,10 @@
     <string name="OPT_VSYNC">Vertical sync</string>
     <string name="OPT_VSYNC_DETAIL">On: frames are shown in step with the display, without tearing. Off: frames are shown as soon as they are ready; a little less delay, but the picture can tear. (RECOMP_PRESENT_VSYNC)</string>
     <string name="OPT_GPU">Renderer</string>
-    <string name="OPT_GPU_DETAIL">GPU: the game is drawn with OpenGL ES, many times faster than software. Software: drawn by the CPU, slower, for comparing or when a game shows something wrong on the GPU. Auto: GPU, unless this game\'s profile asks for software. If the GPU cannot start (no OpenGL ES 3.0), the game falls back to software on its own. (RECOMP_GPU)</string>
+    <string name="OPT_GPU_DETAIL">Auto: OpenGL, unless this game\'s profile asks for software. OpenGL: the game is drawn with OpenGL ES (the device\'s GL driver), many times faster than software. Vulkan: the new Vulkan renderer; it automatically uses the Vulkan driver selected in Settings › Graphics › Vulkan driver (a Mesa Turnip driver when one is chosen, otherwise the device\'s own), and falls back to OpenGL if Vulkan cannot start. Software: drawn by the CPU, slower, for comparing or when a game shows something wrong on the GPU. If OpenGL cannot start (no OpenGL ES 3.0), the game falls back to software on its own. (RECOMP_GPU; Vulkan is RECOMP_GPU=vulkan)</string>
     <string name="VAL_GPU_CPU">Software</string>
-    <string name="VAL_GPU_GL">GPU</string>
+    <string name="VAL_GPU_GL">OpenGL</string>
+    <string name="VAL_GPU_VULKAN">Vulkan</string>
     <string name="OPT_GPU_FPS_CAP">Frame cap</string>
     <string name="OPT_GPU_FPS_CAP_DETAIL">With the GPU renderer, menus and pause screens can run at 200 frames per second or more, which only drains the battery and heats the device. The cap holds them to 60 (or 30). Auto: the game\'s own rate (60, or 30 when it asks for 30), or a steady lower rate (30) when the device cannot keep it up; a game whose logic follows the frame rate is never slowed down. 30 or 60: a fixed cap, with the GPU renderer only. Off removes it, for testing. (RECOMP_GPU_FPS_CAP; Auto is RECOMP_PACING=auto)</string>
     <string name="VAL_FPS_30" translatable="false">30</string>
@@ -426,8 +427,8 @@
     <string name="VAL_THEME_OFF">Off</string>
     <!-- Vulkan drivers (Settings › Graphics › Vulkan driver, the Drivers screen; VkDriverStore, VkDriverShare) -->
     <string name="OPT_VK_DRIVER">Vulkan driver</string>
-    <string name="OPT_VK_DRIVER_DETAIL">The Vulkan driver games use by default (for now only the Nintendo 64 Vulkan renderer uses one): the device\'s own, or a Mesa Turnip driver you download or import. A game can have its own in its Options. If the chosen driver does not work, the game falls back to the device\'s driver, then to the software renderer.</string>
-    <string name="OPT_VK_DRIVER_DETAIL_GAME_APP">This app uses the Vulkan driver chosen in XRecomp (Nintendo 64 Vulkan renderer only, for now), taken again at each start. Change it in XRecomp.</string>
+    <string name="OPT_VK_DRIVER_DETAIL">The Vulkan driver games use by default: the Nintendo 64 Vulkan renderer, and Xbox games whose Renderer is set to Vulkan (Settings › Graphics › Renderer). The device\'s own, or a Mesa Turnip driver you download or import; a game can have its own in its Options. If the chosen driver does not work, the game falls back to the device\'s driver; an Xbox game that still cannot start Vulkan falls back to OpenGL.</string>
+    <string name="OPT_VK_DRIVER_DETAIL_GAME_APP">This app uses the Vulkan driver chosen in XRecomp (when its Renderer is set to Vulkan, and for the Nintendo 64 Vulkan renderer), taken again at each start. Change it in XRecomp.</string>
     <string name="VKD_GAME_APP_NOTE">The driver is chosen in XRecomp; this app follows it at its next start.</string>
     <string name="VKD_TITLE">Vulkan drivers</string>
     <string name="VKD_SECTION_INSTALLED">On this device</string>
@@ -445,7 +446,7 @@
     <string name="VKD_ACTIVE_UNSUPPORTED_BADGE">Active · not compatible</string>
     <string name="VKD_LAST_UNSUPPORTED">Not compatible with the N64 renderer: at its last start this driver loaded, but the Nintendo 64 Vulkan renderer (paraLLEl-RDP) cannot run on it. The system driver was used.</string>
     <string name="VKD_LAST_OPEN_FAILED">At its last start this driver could not be opened: the system driver was used.</string>
-    <string name="ROM_OPT_VK_DRIVER_DETAIL">The Vulkan driver this game\'s Nintendo 64 Vulkan renderer uses: as in Settings › Graphics › Vulkan driver, the device\'s own (System), or one of the installed drivers. Applies the next time the game starts.</string>
+    <string name="ROM_OPT_VK_DRIVER_DETAIL">The Vulkan driver this game uses when it runs on Vulkan (the Nintendo 64 Vulkan renderer, or an Xbox game with Renderer set to Vulkan): as in Settings › Graphics › Vulkan driver, the device\'s own (System), or one of the installed drivers. Applies the next time the game starts.</string>
     <string name="MENU_VK_DRIVER">Vulkan driver</string>
     <string name="VKD_INSTALLED_HELP">A: make it the default for every game (a game can have its own in its Options). X twice: delete it (games that chose it go back to the default).</string>
     <string name="VKD_KV_VERSION">Version</string>

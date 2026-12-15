@@ -122,8 +122,8 @@ public class ShellActivity extends SDLActivity {
         applyAutoResume();
         GamePerf.beginRun(this);   // the run summary (host_perf_line.h), for the « game » performance transaction
         applyCheats(rom != null);
-        applyVkDriver(rom != null);
         Console console = applyGameSettings(rom != null);
+        applyVkDriver(rom != null, console);   // after the settings: RECOMP_GPU decides an Xbox game's driver
         boolean checked = LibraryCheck.applyRunEnv(this);   // a library check's run: status file and pad script (XBA-130)
         applyBuiltinPad();
         /* Diagnostic build (logs-compartilhar): safe, already-existing runtime switches on by
@@ -326,22 +326,36 @@ public class ShellActivity extends SDLActivity {
     }
 
     /**
-     * The custom Vulkan driver for the N64 Vulkan RDP ({@link VkDrivers}): for an N64 game whose driver (its own choice
-     * in its Options, else Settings' choice, else the system driver: VkDrivers.resolve) is a still installed one,
-     * RECOMP_VK_DRIVER_DIR / _LIB / _ID and RECOMP_VK_HOOK_DIR; otherwise all four unset, also
-     * clearing what a previous game of this process had. RECOMP_VK_DRIVER=system in recomp.cfg still wins natively.
+     * The custom Vulkan driver ({@link VkDrivers}) for a game that runs on Vulkan: an N64 game (its Vulkan RDP), or
+     * an Xbox game whose Renderer is Vulkan (RECOMP_GPU=vulkan, Fase 1; the native side falls back to GLES when the
+     * Vulkan probe fails). The driver is the game's own choice in its Options, else Settings' choice, else the
+     * system driver (VkDrivers.resolve, whose key is the title ID / library key of any console): for a still
+     * installed one, RECOMP_VK_DRIVER_DIR / _LIB / _ID and RECOMP_VK_HOOK_DIR are set, so the adrenotools hook
+     * applies it before the Vulkan instance; otherwise all four are unset (the system Vulkan driver), also clearing
+     * what a previous game of this process had. RECOMP_VK_DRIVER=system in recomp.cfg forces the system driver: for
+     * an Xbox game the four stay unset here too, so it holds even where the native side would not check it (the N64
+     * path is unchanged: the variables are set and its runtime honours the switch). A title profile forcing
+     * RECOMP_GPU=0 (Pack.forcesOff) wins over Renderer=Vulkan, so no driver is handed over then either.
      * For every N64 game RECOMP_VK_CACHE_DIR too (VkDrivers.cacheEnv, under getCacheDir()): the compiled shaders of
-     * the last start, so the next one does not compile them again.
-     * A game's own app uses its own files/vk_drivers (the driver it took from XRecomp).
+     * the last start, so the next one does not compile them again. (The Xbox Vulkan renderer gets none yet.)
+     * A game's own app uses its own files/vk_drivers (the driver it took from XRecomp, VkDriverShare.sync first).
+     * Runs after applyGameSettings, which exported the game's own RECOMP_GPU (startEnv); Settings' global value
+     * still lives only in recomp.cfg then, so effectiveGpu reads it from there.
      */
-    private void applyVkDriver(boolean romLaunch) {
-        String tid = romLaunch ? GameStore.launchedTitleId(this) : null;
-        boolean n64 = tid != null && Console.ofKey(tid) == Console.N64;
-        if (n64 && gameApp())   // XRecomp's choice as it is now (VkDriverShare); unchanged: nothing written
+    private void applyVkDriver(boolean romLaunch, Console console) {
+        String tid = romLaunch ? GameStore.launchedTitleId(this) : GameLanguage.runningTitleId(this);
+        boolean n64 = console == Console.N64;
+        boolean xbox = console == Console.XBOX;
+        String gpu = xbox ? effectiveGpu() : null;
+        boolean profileSoftware = xbox && tid != null && Pack.forcesOff(getFilesDir(), tid, RecompConfig.ENV_GPU);
+        boolean xboxVulkan = xbox && !profileSoftware && gpu != null
+                             && gpu.equalsIgnoreCase(RecompConfig.GPU_VULKAN);
+        if ((n64 || xboxVulkan) && gameApp())   // XRecomp's choice as it is now (VkDriverShare); unchanged: nothing written
             VkDriverShare.sync(this);
         VkDrivers drivers = VkDrivers.of(this);
-        VkDrivers.Driver d = n64 ? drivers.resolve(tid) : null;
-        String own = n64 ? drivers.gameChoice(tid) : null;
+        boolean forceSystem = xboxVulkan && forceSystemDriver();
+        VkDrivers.Driver d = n64 || (xboxVulkan && !forceSystem) ? drivers.resolve(tid) : null;
+        String own = n64 || xbox ? drivers.gameChoice(tid) : null;
         List<String[]> env = new ArrayList<>(VkDrivers.runEnv(d, getApplicationInfo().nativeLibraryDir));
         env.add(VkDrivers.cacheEnv(d, n64 ? getCacheDir() : null));
         for (String[] kv : env) {
@@ -354,25 +368,55 @@ public class ShellActivity extends SDLActivity {
                 Log.w(LauncherActivity.TAG, "shell: cannot set " + kv[0], e);
             }
         }
-        if (n64)
-            Log.i(LauncherActivity.TAG, "shell: [DRIVER] console=n64 selected=" + (d == null ? "system"
-                                        : d.name + " (" + d.id + ", lib " + d.libraryName + ")")
+        if (n64 || xboxVulkan)
+            Log.i(LauncherActivity.TAG, "shell: [DRIVER] console=" + console.id
+                                        + (xboxVulkan ? " renderer=Vulkan" : "")
+                                        + " selected=" + driverLabel(d)
                                         + " applied=" + (d == null ? "no (system driver)" : "yes, via libadrenotools")
+                                        + (forceSystem ? " reason=RECOMP_VK_DRIVER=system" : "")
                                         + (d != null && drivers.failedLastStart(d.id) ? ", failed at the last start" : "")
                                         + (own == null ? " (as in Settings)" : " (the game's own choice)")
                                         + ", game " + tid);
         else {
-            // Diag v16: an Xbox title never receives the custom Vulkan driver (applyVkDriver resolves it
-            // only for N64) and its renderer is GLES (nv2a_gl/d3d8_gl, the system GL driver), so a Turnip
-            // selection cannot change its picture. Say so in the log instead of staying silent: the
-            // selection being shown in Settings is not proof it is loaded or in use for this game.
-            VkDrivers.Driver sel = drivers.active();
-            Log.i(LauncherActivity.TAG, "shell: [DRIVER] console=" + (tid == null ? "none" : "xbox")
-                                        + " selected=" + (sel == null ? "system"
-                                            : sel.name + " (" + sel.id + ", lib " + sel.libraryName + ")")
-                                        + " applied=no reason=custom-vulkan-driver-only-for-n64-vulkan-renderer"
-                                        + " renderer=GLES(system GL driver) game=" + tid);
+            // Diag v16, updated for the Xbox Vulkan renderer: a game that does not run on Vulkan never receives
+            // the custom driver, so a Turnip selection cannot change its picture. Say so in the log instead of
+            // staying silent: the selection being shown in Settings is not proof it is loaded or in use.
+            String renderer = !xbox ? "n/a"
+                              : profileSoftware ? "software(title profile forces RECOMP_GPU=0)"
+                              : RecompConfig.GPU_SOFTWARE.equals(gpu) ? "software(CPU rasteriser)"
+                              : "GLES(system GL driver)";
+            Log.i(LauncherActivity.TAG, "shell: [DRIVER] console=" + (tid == null && !romLaunch ? "none" : console.id)
+                                        + " selected=" + driverLabel(drivers.resolve(tid))
+                                        + " applied=no reason=renderer-not-vulkan"
+                                        + " renderer=" + renderer + " game=" + tid);
         }
+    }
+
+    /** A driver for the [DRIVER] line: « system », or its name with id and library. */
+    private static String driverLabel(VkDrivers.Driver d) {
+        return d == null ? "system" : d.name + " (" + d.id + ", lib " + d.libraryName + ")";
+    }
+
+    /**
+     * The Xbox game's effective RECOMP_GPU after applyGameSettings: the game's own value (exported in startEnv; its
+     * « Auto » is in startEnv.overridden with no value, and recomp.cfg is skipped for it), else Settings' global
+     * value from recomp.cfg, else null (Auto: OpenGL unless the title's profile asks for software).
+     */
+    private String effectiveGpu() {
+        if (startEnv != null && startEnv.overridden.contains(RecompConfig.ENV_GPU)) {
+            String v = startEnv.value(RecompConfig.ENV_GPU);
+            return v == null ? null : v.trim();
+        }
+        File ext = GameStore.externalFilesDir(this);
+        String v = ext == null ? null : RecompConfig.load(ext).get(RecompConfig.ENV_GPU);
+        return v == null || v.trim().isEmpty() ? null : v.trim();
+    }
+
+    /** RECOMP_VK_DRIVER=system in recomp.cfg: the system Vulkan driver, whatever is selected (VkDrivers.ENV_FORCE). */
+    private boolean forceSystemDriver() {
+        File ext = GameStore.externalFilesDir(this);
+        String v = ext == null ? null : RecompConfig.load(ext).get(VkDrivers.ENV_FORCE);
+        return v != null && v.trim().equalsIgnoreCase(VkDrivers.SYSTEM);
     }
 
     /**

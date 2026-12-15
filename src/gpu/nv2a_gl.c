@@ -71,6 +71,7 @@
 #include "framegen/framegen_policy.h"   /* frame generation forces sync present */
 #endif
 
+#include <ctype.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -6543,14 +6544,37 @@ static void unregister_self(void)
     nv2a_backend_register(NULL);
 }
 
+/* RECOMP_GPU=vulkan (or "vk", any case): the Vulkan back end's selection
+ * (nv2a_vk.c), never GL's. The presenter asks Vulkan first and it rewrites
+ * the variable to "gles" when no device answers, so reaching the GL install
+ * with "vulkan" still set means Vulkan was not asked or declined without
+ * the rewrite -- either way GL must not claim the run. */
+static int gpu_is_vulkan(const char *e)
+{
+    char buf[16];
+    size_t i, n;
+
+    if (!e)
+        return 0;
+    n = strlen(e);
+    if (n >= sizeof buf)
+        return 0;
+    for (i = 0; i < n; i++)
+        buf[i] = (char)tolower((unsigned char)e[i]);
+    buf[n] = 0;
+    return strcmp(buf, "vulkan") == 0 || strcmp(buf, "vk") == 0;
+}
+
 /* RECOMP_GPU as set (NULL: not set) -> whether the GL back end draws. Not
  * set: the platform's default, on for Android (the launcher's Renderer
  * "Auto"; "Software" writes RECOMP_GPU=0, a title profile forces it with
- * env_force), off elsewhere. */
+ * env_force), off elsewhere. "vulkan" is not GL (gpu_is_vulkan). */
 static int gpu_selected(const char *e, int platform_default)
 {
     if (!e || !*e)
         return platform_default;
+    if (gpu_is_vulkan(e))
+        return 0;
     return strcmp(e, "0") != 0;
 }
 
@@ -6566,6 +6590,14 @@ int nv2a_gl_install_from_env(void)
     int by_default = !e || !*e;
 
     if (!gpu_selected(e, NV2A_GL_DEFAULT_ON)) {
+        if (gpu_is_vulkan(e)) {
+            /* Not a software run: Vulkan was selected and this back end
+             * is not it (nv2a_vk_install_from_env normally runs first
+             * and either registers Vulkan or rewrites RECOMP_GPU). */
+            fprintf(stderr, "  [GPUGL] Vulkan selected (RECOMP_GPU=%s):"
+                            " GL back end not installed\n", e);
+            return 0;
+        }
         /* Said, so a log (the library check's renderer field, XBA-130)
          * tells a software run from one that never drew. */
         fprintf(stderr, "  [GPUGL] CPU rasteriser selected (RECOMP_GPU=%s)\n",

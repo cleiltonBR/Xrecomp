@@ -36,6 +36,17 @@ int apu_env_on(const char *name);
  * RECOMP_APU_LOOP_NOTIFY switch never fired; >0 with the title still
  * polling GetStatus means the guest lib did not consume the completion. */
 unsigned long long mcpx_apu_loop_notify_count(void);
+/* v17 anti-crackling snapshot for the fps heartbeat ([AUD] line): device
+ * buffer geometry, lifetime queue minimum / submit gap / dropped periods
+ * (copies of the [APU] health window counters, so reading them never
+ * consumes a health window), hard-clamp saturations and anti-click
+ * fade-ins applied. Any pointer may be NULL. Weak-linked by the caller. */
+void mcpx_apu_aud_snapshot(int *buf_samples, int *buf_count, int *q_min,
+                           unsigned *underruns,
+                           unsigned long long *gap_max_us,
+                           unsigned long long *dropped,
+                           unsigned long long *clip,
+                           unsigned long long *fadeins);
 /* Diag v8: wraps suppressed by coalescing + [SND] consumption sample. */
 unsigned long long mcpx_apu_loop_coalesced_count(void);
 void mcpx_apu_snd_state_log(void);

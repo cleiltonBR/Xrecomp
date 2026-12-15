@@ -17,7 +17,8 @@ import java.io.InputStream;
  * {@link #METHOD_ACTIVE} returns the active driver's id (empty: the system driver) and its origin; reading
  * content://&lt;authority&gt;/&lt;id&gt; streams that driver as a package zip (VkDrivers.exportZip).
  *
- * The game app's side ({@link #sync}): at each start (the launcher, on a thread; ShellActivity before an N64 game),
+ * The game app's side ({@link #sync}): at each start (the launcher, on a thread; ShellActivity before a game that
+ * runs on Vulkan — N64, or Xbox with Renderer=Vulkan),
  * it asks; a new id is fetched and installed with Origin.inherited (XRecomp's id kept, so the trial marker and the
  * choice line up) and made active; « system » clears the choice; inherited drivers no longer chosen are deleted.
  * Unchanged: nothing is written (the native trial marker stays). XRecomp missing, too old (no provider) or refusing:

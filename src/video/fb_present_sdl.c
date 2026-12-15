@@ -107,6 +107,7 @@
 #include "xinput_xbox.h"
 #if defined(XBOXRECOMP_HAVE_GPU)
 #include "nv2a_gl.h"          /* src/gpu: RECOMP_GPU=1 */
+#include "nv2a_vk.h"          /* src/gpu: RECOMP_GPU=vulkan */
 #endif
 #if defined(XBOXRECOMP_LSFG)
 #include "framegen_pacer.h"   /* src/framegen: RECOMP_LSFG=1 */
@@ -2064,12 +2065,17 @@ int xbox_HostWindowMain(int (*guest_main)(void))
     /* The video overlay's scan-out, windowed or not (vblank hook, dumps). */
     pvideo_install();
 #if defined(XBOXRECOMP_HAVE_GPU)
-    /* RECOMP_GPU=1 (the default on Android): the GL back end draws instead
-     * of the CPU rasteriser.
-     * Before the guest starts, windowed or not; its context lives on the
-     * executor thread, frames still reach this window through guest
-     * memory (src/gpu/nv2a_gl.c). */
-    gpu_installed = nv2a_gl_install_from_env();
+    /* RECOMP_GPU=vulkan: the Vulkan back end draws (Android; a custom
+     * driver when RECOMP_VK_DRIVER_* selects one), falling back to GLES
+     * when no device answers. Otherwise RECOMP_GPU=1 (the default on
+     * Android): the GL back end draws instead of the CPU rasteriser.
+     * Before the guest starts, windowed or not; the back end lives on
+     * the executor thread, frames reach this window through guest
+     * memory or host pixels (src/gpu/nv2a_gl.c, src/gpu/nv2a_vk.c).
+     * gpu_installed means the GL back end specifically: only it takes
+     * part in the zero-copy share below. */
+    if (!nv2a_vk_install_from_env())
+        gpu_installed = nv2a_gl_install_from_env();
 #endif
     (void)gpu_installed;
     if (!env_on("RECOMP_FB_WINDOW") || env_on("RECOMP_HEADLESS")) {

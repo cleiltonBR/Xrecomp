@@ -31,7 +31,8 @@ import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 /**
- * Custom Vulkan drivers for the N64 Vulkan RDP (an adrenotools package such as Mesa Turnip): validation, storage, the
+ * Custom Vulkan drivers for the games that run on Vulkan — the N64 Vulkan RDP and an Xbox game whose Renderer is
+ * Vulkan (RECOMP_GPU=vulkan) — (an adrenotools package such as Mesa Turnip): validation, storage, the
  * active choice, and what ShellActivity hands to the native runtime. Drivers come from third parties and are never
  * part of the APK; they run as native code inside the game process.
  *
@@ -710,7 +711,8 @@ final class VkDrivers {
 
     /**
      * The variables for the game process, as ConsoleControls.runEnv: {name, value}, value null = unset. With a driver,
-     * all four set; without (system driver, or not an N64 game), all four unset. RECOMP_VK_DRIVER is left alone.
+     * all four set; without (system driver, or a game not running on Vulkan), all four unset. RECOMP_VK_DRIVER is
+     * left alone.
      */
     static List<String[]> runEnv(Driver d, String hookDir) {
         boolean on = d != null && hookDir != null;
@@ -727,7 +729,8 @@ final class VkDrivers {
 
     /**
      * The compiled-shader cache for the game process: {ENV_CACHE_DIR, &lt;cacheDir&gt;/vk_cache/&lt;d.id or
-     * « system »&gt;/}, value null (unset) without a cache directory (not an N64 game). One directory per driver: a
+     * « system »&gt;/}, value null (unset) without a cache directory (only the N64 game gets one for now). One
+     * directory per driver: a
      * driver never reads another's files (the runtime also keys the file by the device's pipelineCacheUUID).
      */
     static String[] cacheEnv(Driver d, File cacheDir) {

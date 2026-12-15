@@ -29,11 +29,20 @@
 
 #define SDLA_SAMPLE_RATE   48000
 #define SDLA_CHANNELS      2
-/* Device buffer size and count: the same defaults and knobs as the XAudio2
- * backend (512 x 4: 10.7 ms per buffer, 43 ms queued at the high mark). The
- * count is a pacing mark here, not a slot limit: SDL's queue is unbounded. */
+/* Device buffer size and count: the same knobs as the XAudio2 backend
+ * (512 x 4: 10.7 ms per buffer, 43 ms queued at the high mark). The count
+ * is a pacing mark here, not a slot limit: SDL's queue is unbounded.
+ * Android defaults to 6 buffers (v17 anti-crackling): the pacing marks
+ * become low=1536 / high=3072 samples at 512, so a scheduling hiccup on
+ * the phone has ~64 ms of queued audio to ride out instead of ~43 ms,
+ * at the cost of up to ~21 ms more output latency. An explicit
+ * RECOMP_AUDIO_BUF_COUNT always wins; =4 reproduces the old cushion. */
 #define SDLA_BUF_SAMPLES_DEFAULT 512
+#if defined(__ANDROID__)
+#define SDLA_NUM_BUFS_DEFAULT    6
+#else
 #define SDLA_NUM_BUFS_DEFAULT    4
+#endif
 #define SDLA_BUF_SAMPLES_MIN     128
 #define SDLA_BUF_SAMPLES_MAX     4096
 #define SDLA_NUM_BUFS_MIN        2

@@ -89,6 +89,11 @@ final class RecompConfig {
     /** The console's widescreen and 480p settings (XBA-121). */
     static final String ENV_WIDESCREEN = "RECOMP_WIDESCREEN";
     static final String ENV_480P = "RECOMP_480P";
+    /** The Xbox renderer (Settings › Graphics › Renderer): unset = Auto (OpenGL, unless the title's profile asks
+     *  for software), « 1 » OpenGL ES, « vulkan » the Vulkan renderer (the selected Vulkan driver, VkDrivers),
+     *  « 0 » software. A game can have its own (GameSettings), like every option here. */
+    static final String ENV_GPU = "RECOMP_GPU";
+    static final String GPU_OPENGL = "1", GPU_VULKAN = "vulkan", GPU_SOFTWARE = "0";
     /** « 0 » stops every pad motor (XBA-181: the Xbox's emulated USB pad, the PS1 DualShock, the N64 Rumble Pak). */
     static final String ENV_RUMBLE = "RECOMP_RUMBLE";
     /** Rewind of every console (XBA-194): « 1 » / « 0 », unset = on but for the Xbox 360 (XBA-278: the N64 and the GameCube on); its memory in MB. */
@@ -165,9 +170,9 @@ final class RecompConfig {
                    new Choice(R.string.VAL_OFF, (String)null), new Choice(R.string.VAL_LEVEL_SLIGHT, "30"),
                    new Choice(R.string.VAL_LEVEL_STRONG, "60")).shared(),
         new Option(Section.GRAPHICS, R.string.OPT_GPU, R.string.OPT_GPU_DETAIL,
-                   keys("RECOMP_GPU"),
-                   new Choice(R.string.VAL_AUTO, (String)null), new Choice(R.string.VAL_GPU_CPU, "0"),
-                   new Choice(R.string.VAL_GPU_GL, "1")),
+                   keys(ENV_GPU),
+                   new Choice(R.string.VAL_AUTO, (String)null), new Choice(R.string.VAL_GPU_GL, GPU_OPENGL),
+                   new Choice(R.string.VAL_GPU_VULKAN, GPU_VULKAN), new Choice(R.string.VAL_GPU_CPU, GPU_SOFTWARE)),
         new Option(Section.GRAPHICS, R.string.OPT_GPU_FPS_CAP, R.string.OPT_GPU_FPS_CAP_DETAIL, keys("RECOMP_GPU_FPS_CAP"),
                    new Choice(R.string.VAL_AUTO, (String)null), new Choice(R.string.VAL_FPS_30, "30"),
                    new Choice(R.string.VAL_FPS_60, "60"), new Choice(R.string.VAL_OFF, "0")),

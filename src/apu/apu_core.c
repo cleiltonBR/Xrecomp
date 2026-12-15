@@ -885,6 +885,79 @@ static void hs_submit(int n, int ok, int q)
 }
 
 /* ============================================================
+ * Anti-crackling counters (v17), always on
+ *
+ * Lifetime copies of the health window's queue/gap/dropped figures plus
+ * hard-clamp saturations and anti-click fade-ins, so the fps heartbeat
+ * can print one compact [AUD] line per beat without consuming (or
+ * resetting) an [APU] health window. Written on the APU frame thread,
+ * read from the heartbeat thread: volatile, like the loop-notify
+ * counters in apu_vp.c. clip counts samples the hard clamp actually
+ * saturated (downmix apu_dsp.c, mix_into and the software mixer below);
+ * counting only -- no soft-clip, no timbre change. fadeins counts
+ * post-silence ramps applied in mcpx_apu_monitor_frame.
+ * ============================================================ */
+static volatile unsigned long long g_aud_clip;
+static volatile unsigned long long g_aud_fadeins;
+static volatile unsigned long long g_aud_dropped_total;
+static volatile unsigned long long g_aud_gap_max_us;
+static volatile int                g_aud_q_min = -1;
+
+void mcpx_apu_clip_add(unsigned n)
+{
+    g_aud_clip += n;
+}
+
+void mcpx_apu_aud_snapshot(int *buf_samples, int *buf_count, int *q_min,
+                           unsigned *underruns,
+                           unsigned long long *gap_max_us,
+                           unsigned long long *dropped,
+                           unsigned long long *clip,
+                           unsigned long long *fadeins)
+{
+    if (buf_samples) *buf_samples = xa2_get_buffer_size();
+    if (buf_count)   *buf_count   = xa2_get_buffer_count();
+    if (q_min)       *q_min       = g_aud_q_min;
+    if (underruns)   *underruns   = xa2_underruns();
+    if (gap_max_us)  *gap_max_us  = g_aud_gap_max_us;
+    if (dropped)     *dropped     = g_aud_dropped_total;
+    if (clip)        *clip        = g_aud_clip;
+    if (fadeins)     *fadeins     = g_aud_fadeins;
+}
+
+/* RECOMP_AUDIO_ANTICLICK: on by default; a leading '0' turns it off
+ * (=0 reproduces the pre-v17 abrupt restart after silence). */
+static int aud_anticlick_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_AUDIO_ANTICLICK");
+        on = !(e && *e == '0');
+    }
+    return on;
+}
+
+/* Linear 0->1 ramp over the first 64 frames (1.33 ms) of a period that
+ * follows device silence, so its first samples do not step from the
+ * silence SDL padded with straight to full amplitude (the click).
+ * Returns 1 if the ramped head held any non-zero sample. */
+#define AUD_FADEIN_FRAMES 64
+static int aud_fadein(int16_t period[][2], int n)
+{
+    int any = 0;
+    int m = n < AUD_FADEIN_FRAMES ? n : AUD_FADEIN_FRAMES;
+    for (int i = 0; i < m; i++) {
+        for (int c = 0; c < 2; c++) {
+            if (period[i][c])
+                any = 1;
+            period[i][c] = (int16_t)((int32_t)period[i][c] * (i + 1)
+                                     / AUD_FADEIN_FRAMES);
+        }
+    }
+    return any;
+}
+
+/* ============================================================
  * Audio health, always on
  *
  * One line, at most every 10 s, says whether the output was continuous:
@@ -983,11 +1056,12 @@ static void ah_report(int64_t now, int quiet_due)
     }
     fprintf(stderr, "[APU] health window_s=%.1f underruns=%u underruns_total=%u q_min=%d"
             " gap_max_ms=%.1f traps=%u trap_max_ms=%.1f dry_ms=%.1f dry_spells=%u"
-            " dry_max_ms=%.1f dropped=%u\n",
+            " dry_max_ms=%.1f dropped=%u clip=%llu fadeins=%llu\n",
             (now - g_ah.window_us) / 1e6, du, u, g_ah.q_min,
             g_ah.gap_max_us / 1000.0, g_ah.traps, g_ah.trap_max_us / 1000.0,
             dry * (double)NUM_SAMPLES_PER_FRAME / 48.0, dry_spells,
-            dry_max * (double)NUM_SAMPLES_PER_FRAME / 48.0, g_ah.dropped);
+            dry_max * (double)NUM_SAMPLES_PER_FRAME / 48.0, g_ah.dropped,
+            g_aud_clip, g_aud_fadeins);
     g_ah.last_line_us = now;
     ah_window(now);
 }
@@ -1008,12 +1082,18 @@ static void ah_period(int q)
         if (g_ah.last_submit_us) {
             if (now - g_ah.last_submit_us > g_ah.gap_max_us)
                 g_ah.gap_max_us = now - g_ah.last_submit_us;
+            if (now - g_ah.last_submit_us > (int64_t)g_aud_gap_max_us)
+                g_aud_gap_max_us =
+                    (unsigned long long)(now - g_ah.last_submit_us);
             if (g_ah.q_min < 0 || q < g_ah.q_min)
                 g_ah.q_min = q;
+            if (g_aud_q_min < 0 || q < g_aud_q_min)
+                g_aud_q_min = q;
         }
         g_ah.last_submit_us = now;
     } else {
         g_ah.dropped++;
+        g_aud_dropped_total++;
     }
     if (now - g_ah.window_us >= AH_WINDOW_US)
         ah_report(now, now - g_ah.last_line_us >= AH_QUIET_US);
@@ -1031,14 +1111,17 @@ void apu_health_flush(void)
 /* Saturating add of a 16-bit stereo block into another. */
 static void mix_into(int16_t dst[][2], const int16_t src[][2], int n)
 {
+    unsigned clipped = 0;
     for (int i = 0; i < n; i++) {
         for (int c = 0; c < 2; c++) {
             int32_t v = (int32_t)dst[i][c] + src[i][c];
-            if (v > 32767)  v = 32767;
-            if (v < -32768) v = -32768;
+            if (v > 32767)  { v = 32767;  clipped++; }
+            if (v < -32768) { v = -32768; clipped++; }
             dst[i][c] = (int16_t)v;
         }
     }
+    if (clipped)
+        mcpx_apu_clip_add(clipped);
 }
 
 /* Hand one EP period (MIXER_FRAME_SAMPLES samples) to the waveOut arm. The
@@ -1090,6 +1173,9 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
 {
     int16_t period[MIXER_FRAME_SAMPLES][2];
     int16_t extra[MIXER_FRAME_SAMPLES][2];
+    /* Anti-click state (v17): a period has reached the device, and a
+     * pace stall has dropped periods since the last submit. */
+    static int aud_started, aud_was_stalled;
 
     if ((d->ep_frame_div + 1) % 8) {
         return;
@@ -1138,11 +1224,27 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
              * (nor its loss in the host accounting). It also keeps q_min
              * and queued= meaning what was left. */
             int q = xa2_queued_samples();
+            /* Anti-click (v17): the queue read empty after audio had
+             * started (or after a pace stall dropped periods) means the
+             * device just played padded silence; ramp this period's
+             * first 64 frames in instead of stepping to full amplitude.
+             * The very first submit (queue empty by design) is left
+             * alone. RECOMP_AUDIO_ANTICLICK=0 disables. The WAV tap and
+             * status capture above keep the un-ramped period; only what
+             * the device is handed is ramped. */
+            if (aud_anticlick_on() && q == 0
+                && (aud_started || aud_was_stalled)
+                && aud_fadein(period, MIXER_FRAME_SAMPLES))
+                g_aud_fadeins++;
+            aud_was_stalled = 0;
             int ok = xa2_submit_samples((const int16_t *)period,
                                         MIXER_FRAME_SAMPLES);
+            if (ok)
+                aud_started = 1;
             ah_period(q);
             hs_submit(MIXER_FRAME_SAMPLES, ok, q);
         } else {
+            aud_was_stalled = 1;
             ah_period(-1);
         }
         return;
@@ -2162,13 +2264,17 @@ static void mixer_render(int16_t frame_buf[][2], int num_samples)
                 left = right = (int32_t)(voice->pcm_data[src_frame] * vol);
             }
 
-            /* Accumulate (mix) into frame_buf with clamping */
+            /* Accumulate (mix) into frame_buf with clamping (saturations
+             * counted, v17; the clamp itself is unchanged) */
             int32_t mixed_l = frame_buf[i][0] + left;
             int32_t mixed_r = frame_buf[i][1] + right;
-            if (mixed_l > 32767) mixed_l = 32767;
-            if (mixed_l < -32768) mixed_l = -32768;
-            if (mixed_r > 32767) mixed_r = 32767;
-            if (mixed_r < -32768) mixed_r = -32768;
+            unsigned clipped = 0;
+            if (mixed_l > 32767)  { mixed_l = 32767;  clipped++; }
+            if (mixed_l < -32768) { mixed_l = -32768; clipped++; }
+            if (mixed_r > 32767)  { mixed_r = 32767;  clipped++; }
+            if (mixed_r < -32768) { mixed_r = -32768; clipped++; }
+            if (clipped)
+                mcpx_apu_clip_add(clipped);
             frame_buf[i][0] = (int16_t)mixed_l;
             frame_buf[i][1] = (int16_t)mixed_r;
 

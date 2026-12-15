@@ -1,7 +1,12 @@
-# GPU render back end for the pushbuffer executor (XBA-27): OpenGL 3.3/4.1
-# core on desktop POSIX, OpenGL ES 3.0 on Android. Selected at run time by
-# RECOMP_GPU (nv2a_gl_install_from_env): on by default on Android, where
-# RECOMP_GPU=0 picks the CPU rasteriser; elsewhere RECOMP_GPU=1 turns it on.
+# GPU render back ends for the pushbuffer executor (XBA-27): OpenGL 3.3/4.1
+# core on desktop POSIX, OpenGL ES 3.0 on Android, and Vulkan on Android
+# (nv2a_vk.c, phase 1; a stub elsewhere, so the presenter can always ask).
+# Selected at run time by RECOMP_GPU: vulkan picks Vulkan (falling back to
+# GLES when no device answers), the GL back end is on by default on
+# Android, RECOMP_GPU=0 picks the CPU rasteriser; elsewhere RECOMP_GPU=1
+# turns GL on. Vulkan entry points are dlopened (libvulkan.so, or a custom
+# driver's handle), so there is no -lvulkan; its headers come from the
+# NDK sysroot.
 #
 #   macOS    system OpenGL framework, headless CGL context
 #   Android  GLESv3 + EGL from the NDK
@@ -21,6 +26,7 @@ if(NOT APPLE AND NOT ANDROID)
 endif()
 
 add_library(xbox_gpu STATIC
+    nv2a_vk.c
     nv2a_gl.c
     nv2a_gl_context.c
     nv2a_gl_scale.c
@@ -42,7 +48,7 @@ target_link_libraries(xbox_gpu PUBLIC host_shader_progress Threads::Threads)
 if(APPLE)
     target_link_libraries(xbox_gpu PUBLIC "-framework OpenGL")
 elseif(ANDROID)
-    target_link_libraries(xbox_gpu PUBLIC GLESv3 EGL)
+    target_link_libraries(xbox_gpu PUBLIC GLESv3 EGL ${CMAKE_DL_LIBS})
 else()
     target_include_directories(xbox_gpu PRIVATE ${XBOX_GPU_EPOXY_INCLUDE_DIRS})
     target_link_libraries(xbox_gpu PUBLIC ${XBOX_GPU_EPOXY_LINK_LIBRARIES})
