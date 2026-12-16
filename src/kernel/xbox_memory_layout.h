@@ -287,6 +287,17 @@ const volatile uint8_t *xbox_PhysRamNameMap(void);
  * the page map refined to the block (see xbox_PhysRamNamedAt). */
 int xbox_PhysRamNamedAt(uint32_t pa);
 uint32_t xbox_ContiguousInUseBytes(void);
+/* v25 (hakuX transplant): two fresh host views of the two 64 MiB
+ * storages, outside the guest reservation -- *ram_host aliases guest
+ * RAM (VA = PA), *contig_host aliases the contiguous window
+ * (VA = 0x80000000 + PA). v26: returns 1 only when both views are
+ * created and probed to alias the guest bytes (total RAM 64 MiB, the
+ * contiguous window a view of its mapping, not the anonymous-commit
+ * fallback); 0 = built layout cannot alias, refuse to draw rather
+ * than read wrong bytes; -1 = layout not built yet, defer the
+ * decision (never cache it as a refusal -- that was the v25 bug).
+ * Only success is cached, keyed by layout generation. */
+int xbox_HostMemoryAliases(void **ram_host, void **contig_host);
 
 int xbox_Nv2aMirrorFence(uint32_t device_ptr_va,
                          uint32_t put_off, uint32_t get_ptr_off);

@@ -246,6 +246,8 @@ final class PrepareProtocol {
         int resumes;
         /** The clang -O level of this Prepare (XBA-128: 1 for a quick first build, 2 otherwise). */
         int opt;
+        /** v19: "complete" (default: everything in one Prepare) or "quick"; absent in old files = quick. */
+        String mode = PrepareMode.QUICK;
 
         boolean running() {
             return RUNNING.equals(state);
@@ -278,6 +280,7 @@ final class PrepareProtocol {
                     o.put("resumes", resumes);
                 if (opt > 0)
                     o.put("opt", opt);
+                o.put("mode", PrepareMode.norm(mode));
             } catch (JSONException e) {
                 throw new IllegalStateException(e);
             }
@@ -303,6 +306,7 @@ final class PrepareProtocol {
             s.background = o.optBoolean("background", false);
             s.resumes = o.optInt("resumes", 0);
             s.opt = o.optInt("opt", 0);
+            s.mode = PrepareMode.norm(o.optString("mode", ""));
             return s;
         }
 
@@ -350,6 +354,8 @@ final class PrepareProtocol {
         boolean background;
         /** clang -O level (XBA-128); 0: the service's default. */
         int opt;
+        /** v19 preparation mode; absent in an old queue = quick, never complete. */
+        String mode = PrepareMode.QUICK;
 
         Job() {}
 
@@ -397,6 +403,12 @@ final class PrepareProtocol {
             return true;
         }
 
+        /** Puts j back at the head (deferred while a game runs, v19). */
+        void pushFront(Job j) {
+            if (!contains(j.titleId))
+                jobs.add(0, j);
+        }
+
         /** The next job, removed; null when empty. */
         Job pop() {
             return jobs.isEmpty() ? null : jobs.remove(0);
@@ -416,6 +428,7 @@ final class PrepareProtocol {
                         x.put("background", true);
                     if (j.opt > 0)
                         x.put("opt", j.opt);
+                    x.put("mode", PrepareMode.norm(j.mode));
                     a.put(x);
                 }
                 o.put("jobs", a);
@@ -435,6 +448,7 @@ final class PrepareProtocol {
                 Job j = new Job(x.optString("title_id", ""), x.optString("game_dir", ""), x.optString("title", ""));
                 j.background = x.optBoolean("background", false);
                 j.opt = x.optInt("opt", 0);
+                j.mode = PrepareMode.norm(x.optString("mode", ""));
                 q.add(j);
             }
             return q;

@@ -442,6 +442,16 @@ final class SelfHeal {
      * launchedAt) or already looked at changes nothing. Without a crash: new code → IMPROVE, else the rounds end.
      */
     static boolean onExit(File work, Exit e) throws IOException {
+        return onExit(work, e, false);
+    }
+
+    /**
+     * completeMode (v19, the default preparation): a run that ended well never emits IMPROVE --
+     * the game was prepared completely in one go, so there is no background improvement round.
+     * The seeds stay in discovered.jsonl (the offset does not move) for the next manual Prepare.
+     * A crash still offers PREPARE_AGAIN in the foreground, exactly as before.
+     */
+    static boolean onExit(File work, Exit e, boolean completeMode) throws IOException {
         State s = read(work);
         if (e == null || e.time <= s.handled || e.time < s.launchedAt)
             return false;
@@ -449,7 +459,7 @@ final class SelfHeal {
         Finds f = scan(discoveryFile(work), s.offset);
         s.seeds = f.seeds;
         if (!e.crashed) {
-            s.offer = f.seeds > 0 && s.idle < MAX_IDLE_ROUNDS ? Offer.IMPROVE : Offer.NONE;
+            s.offer = !completeMode && f.seeds > 0 && s.idle < MAX_IDLE_ROUNDS ? Offer.IMPROVE : Offer.NONE;
             s.blocker = "";
             if (s.offer == Offer.NONE) {
                 s.rounds = 0;

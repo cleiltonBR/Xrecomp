@@ -439,4 +439,131 @@ The Android app (XRecomp) — what the APK ships
   this repository, an APK or a CI artefact.
 
 
+
+GPL-3.0-or-later — adapted from hakuX (the Vulkan renderer)
+------------------------------------------------------------
+
+  https://github.com/cleiltonBR/hakuX (branch feature/sgsr2-build420,
+  commit a6183db), the classic-Xbox emulator whose Vulkan renderer this
+  fork's Xbox Vulkan back end (src/gpu/nv2a_vk.c, src/gpu/nv2a_vk.h) is
+  being adapted from, phase by phase, with the hakuX author's permission
+  and credit. hakuX is licensed GPL-3.0-or-later; the adapted parts of
+  the Vulkan back end carry that licence, and the corresponding source
+  is this repository. Full text: LICENSES/GPL-3.0.txt
+
+  What is adapted so far (v22, phase 1): pixel semantics checked against
+  hakuX's shader/psh.c and kelvin.c (border colour / clamp-to-border,
+  signed channels, bump-env raw fetch, mipmap mode and LOD clamps) and
+  its synchronisation approach (feedback snapshot GPU->GPU instead of a
+  guest-memory round-trip, narrow pipeline barriers, colour targets kept
+  in a sampleable layout). Adapted sections are marked in the source
+  with the origin, branch/commit and licence. The rest of xboxrecomp
+  remains MIT (see LICENSE); where the two meet in one binary, the
+  GPL-3.0-or-later terms govern distribution of that binary.
+
+  v23 (transplant foundation): the hakuX HLE renderer core itself is now
+  vendored at third_party/hakux-hle (same origin/commit above, 79 files,
+  ~31.6k LOC, provenance header per file; swapchain/lsfg/nis/tex_dump and
+  core/ excluded -- see its README). shader/ff_gen.c and shader/psh.c are
+  linked into the Xbox GPU back end; the rest is vendored outside the
+  build until its dependencies (volk, glslang, nv2a_vsh_cpu, xxhash,
+  glib shims) land. Selecting Renderer = Vulkan (HakuX) arms a raw
+  pushbuffer tap and falls back, logged, to the current Vulkan renderer
+  until the transplant draws.
+
+  v24 (transplant core linked): the vendored core is completed
+  (vk/display.c, tex/tex_dump.h, core/xbe.{h,c}, native/state
+  def/sections/pbd.def, native/compat/glib -- same origin/commit;
+  tex_dump/title/state-file are named stubs in
+  third_party/hakux-hle/xrecomp/) and the whole core compiles and
+  links into the Android build with its dependencies fetched pinned
+  (src/gpu/hakux_sources.txt): volk 1.4.304 (MIT, Arseny Kapoulkine;
+  globals renamed hakuxvk_*), glslang 16.1.0 (BSD/Apache-2.0,
+  Khronos), nv2a_vsh_cpu 561fe80 (MIT, xemu project), xxhash 0.8.3
+  (BSD-2-Clause). Selecting Vulkan (HakuX) self-checks the core
+  (ff_gen + glslang GLSL->SPIR-V), instruments the raw stream
+  (observe L1: DMA offsets vs the contiguous allocation, queue/
+  decoder dry-run, host counters) and still falls back, logged, to
+  the current Vulkan renderer -- the transplant does not draw yet.
+
+  v25 (transplant draws): selecting Vulkan (HakuX) now runs the
+  vendored renderer for real -- tap queue -> decoder thread ->
+  pbmode in tap mode (minimal vendored patches: pbmode tap entry
+  points with duplicated side effects off, guestmem storage
+  resolver, pbdraw coherence span hash, display persistent
+  readback; provenance headers updated per file) -> display slots
+  -> host_px presenter, CAP_DRAW registered with launch gates and
+  the logged v24 fallback when a requirement is missing. Guest
+  memory is two host aliases (RAM + contiguous mappings) with
+  4 KiB page-hash write-tracking (no page protection in this
+  phase); the shared Turnip/system loader feeds the transplant
+  device; the FPS plate reads HAKUX only while it draws; a HAKUX
+  save-state section carries the decoder state. Same origin,
+  branch/commit and GPL-3.0-or-later licence as above.
+
+  v26 (launch decision deferred to memory-ready): the v25 gates ran
+  before guest memory was mapped, refused the memory aliases on an
+  unbuilt layout, and fell back for the whole session. The decision
+  now runs at the end of memory-layout init, the aliases are probed
+  to name the guest bytes, a fallback installs the current Vulkan/
+  GLES only then and shows a PT-BR warning on screen, and the plate
+  reads HAKUX only while the transplant is the registered drawer.
+  Same origin, branch/commit and GPL-3.0-or-later licence as above.
+
+  v27 (present race + batching): the display slot could reach FRONT
+  before its blit was submitted and the presenter's copy did not
+  wait the slot's timeline value, so dark stale frames flickered
+  through; the copy now waits (100 ms, counted), swaps with no
+  valid source reserve no slot, the tap queue pushes in batches
+  with chunked decoder wakeups, and the page-hash check takes two
+  locks per chunk of pages instead of two per page. Same origin,
+  branch/commit and GPL-3.0-or-later licence as above.
+
+  v28 (dark frames, landing adopted clean): a GPU landing into guest
+  memory invalidated the page-hash snapshot, so the next check read
+  the landing itself as a guest write and rt_cpu_sync uploaded guest
+  memory over the finished GPU image once a frame (writeback ->
+  landing -> upload loop; dark incomplete frames when that memory
+  had not landed the finished frame yet, rt uploads ~1/frame and
+  present stale 3045/14691 in the v27 device log). Landings now
+  adopt the landed bytes as the clean snapshot (epoch 0, so a real
+  guest write after is still seen), dirty answers by hash, the flip
+  presents the newest pending swap, and the presenter holds a
+  repeated/older swap or an abrupt near-black frame instead of
+  showing it (counters stale_held/black_held/black_accepted and
+  landed_adopted_pages in the [GPUHAKUX] log). Same origin,
+  branch/commit and GPL-3.0-or-later licence as above.
+
+  v29 (presenter synchronisation): the flip presented the newest
+  pending swap but the presenter read FRONT before the render
+  thread dispatched that swap, so it read and held the previous
+  frame (stale_held=561, 19.6% of gameplay presents in the v28
+  device log, unique presents well under the flip rate).
+  hle_pb_flipped now returns the target swap with its timeline
+  value and draws/clears, the presenter waits bounded (20 ms) for
+  FRONT to reach it (hle_disp_wait_front, condvar broadcasts at
+  every FRONT/dropped/generation change), FRONT never regresses,
+  superseded slots are freed when a newer want is recorded, a
+  timed-out/dropped/no-pend present holds without the readback
+  copy, and a counted relative-dark hold (max 2 presents) covers
+  the measured dark incomplete frame while mean_min/histogram,
+  draws/clears minima and rt-upload reasons in the [GPUHAKUX] log
+  decide its root cause. Same origin, branch/commit and
+  GPL-3.0-or-later licence as above.
+
+  v30 (dynamic-buffer coherence): the decoder copies dynamic
+  vertex buffers when it reaches the draw, but the executor
+  published DMA_GET=PUT as soon as methods were queued, licensing
+  the guest to overwrite those buffers first (the original hakuX
+  barrier is page protection, which this host does not have).
+  The executor now drains the decoder before GET advances
+  (NV2A_RAW_SYNC_GET, counters get_drain in the log), the
+  presenter guard gates cover the measured gameplay mean range
+  with the black hold capped at 4 presents, landing adopts its
+  partial edge pages as the write-detection baseline, the display
+  front wait fails closed, and the [GPUHAKUX] log splits into two
+  short lines so present2/rt_up/vb counters survive the Android
+  logger's 1023-char cap. Same origin, branch/commit and
+  GPL-3.0-or-later licence as above.
+
 Contributors to xboxrecomp itself are credited in CONTRIBUTORS.md.

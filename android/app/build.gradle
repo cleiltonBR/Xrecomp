@@ -14,6 +14,9 @@ def xbaVersion = findProperty('xbaVersion') ?: 'dev'
 // SPIRV-Headers; kept in third_party/lsfg-sources or $XBOXRECOMP_DEPS_DIR) unless LSFG_VK_SRC / -PlsfgVkSrc=... and
 // DXVK_SRC / -PdxvkSrc=... name checkouts. -PxbaLsfg=0 leaves it out (offline builds).
 def xbaLsfg = ((findProperty('xbaLsfg') ?: '1') as String) != '0'
+// The hakuX renderer transplant core (v24): on by default, deps pinned by src/gpu/hakux_deps.cmake
+// (third_party/hakux-deps or $XBOXRECOMP_DEPS_DIR). -PxbaHakux=0 leaves it out (offline builds).
+def xbaHakux = ((findProperty('xbaHakux') ?: '1') as String) != '0'
 def lsfgVkSrc = xbaLsfg ? ((findProperty('lsfgVkSrc') ?: System.getenv('LSFG_VK_SRC') ?: '') as String) : ''
 def dxvkSrc = xbaLsfg ? ((findProperty('dxvkSrc') ?: System.getenv('DXVK_SRC') ?: '') as String) : ''
 // A title linked into libmain.so (XBA-52): its project directory, a copy of templates/new-game with its generated C.
@@ -293,6 +296,7 @@ android {
                           // Release only: -mcpu for the runtime libraries (cpp/CMakeLists.txt); empty = arm64 baseline.
                           "-DXBA_NATIVE_CPU=${findProperty('xbaNativeCpu') ?: ''}",
                           "-DXBOXRECOMP_LSFG=${xbaLsfg ? 'ON' : 'OFF'}",
+                          "-DXBOXRECOMP_HAKUX=${xbaHakux ? 'ON' : 'OFF'}",
                           "-DXBA_FFMPEG_DIR=${xbaFfmpegDir}",
                           "-DXBOXRECOMP_LSFG_VK_SRC=${lsfgVkSrc}", "-DXBOXRECOMP_LSFG_DXVK_SRC=${dxvkSrc}"
                 if (xbaJobs)

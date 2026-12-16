@@ -58,6 +58,16 @@ public class LogProvider extends ContentProvider {
         return new File(new File(c.getFilesDir(), "logs"), DIAG_ZIP);
     }
 
+    /** v22 GPU state capture: the flag « Capturar estado da GPU » creates, and the
+     * [GPUSIG] file the native back end appends the captured frame to. */
+    static File gpuCaptureFlagFile(Context c) {
+        return new File(new File(c.getFilesDir(), "logs"), "gpu-capture.flag");
+    }
+
+    static File gpuStateFile(Context c) {
+        return new File(new File(c.getFilesDir(), "logs"), "gpu-state.txt");
+    }
+
     /**
      * Diagnostic bundle (logs-compartilhar): one ZIP with everything that separates the
      * black-screen hypotheses, shareable after the game process has ended (the launcher
@@ -112,6 +122,7 @@ public class LogProvider extends ContentProvider {
         readme.append("# diag switches: RECOMP_WAIT_LOG=1, RECOMP_KERNEL_LOG_BUDGET=2000, RECOMP_APU_TRACE=1, RECOMP_APU_LOOP_NOTIFY=1 (native default on, =0 disables), RECOMP_APU_LOOP_COALESCE=1 (native default on, =0 disables; v8 dosagem + [SND] consumo), RECOMP_APU_LOOP_NOTIFY_DUAL=1 (native default on, =0 disables; v9 notifier nas duas paginas + word chain), RECOMP_GUEST_CPUS=all (ShellActivity defaults); v12 RECOMP_APU_LOOP_NOTIFY_IDX3 opt-in (=1 reproduz v11, que congelou no logo EA; default OFF) + RECOMP_APU_LOOP_NOTIFY_IDX3_ONDEMAND=1 (native default on, =0 disables; arma o notifier indice 3 so ao detectar o spin do teardown cs=0x002F48D8 caller=0x002EBF98 no [CS-STORM], desarma ao consumir/timeout 5s/64 posts; linhas [VOICE] idx3 on-demand ARMED/DISARMED + idx3_armed/idx3_od_posts/idx3_arms no [SND]) + [LIST] pertinencia ctx+488/490/498/4A0 + cons3 no [SND]; v13 RECOMP_APU_IDX3_LIST_POST=1 (native default on, =0 disables; enquanto armado escreve slot3=1 dual-page nos membros das listas DSOUND, dosado 500ms) + trace [DONE] boot-ref/armed antes/depois de cada DPC (orcamento 10 boot + 12/arm) + [TRACE] contadores no heartbeat + [LIST] bad_node/prev_flink nas duas paginas; v14 RECOMP_APU_IDLE_RETIRE=1 (native default on, =0 disables; apos o primeiro arm, membro com word&0x8001==0x8001 recebe trap FEV idle do ultimo HW p/ o retire limpar o 0x8000, dosado 500ms, linhas [RETIRE] present/result/blocked + retire_* no [TRACE]); v15 gatilho generico RECOMP_APU_GENERIC_ARM=1 (native default on, =0 volta ao cs/caller do MOH; arma em qualquer [CS-STORM] sustentado) + RECOMP_APU_STATE_ARM=1 (native default on, =0 disables; arma pelo membro preso word&0x8001 em 2 heartbeats, src=stuck-state no ARMED) + [CUT] no heartbeat (threads guest estado/ord/ret/kcalls, reads/last_read age, completions apc/port/failed_sync, opens/open_fail last_open_fail, async_io, pad_reads/buttons_or/analog_or)\n");
         readme.append("# renderer/driver: RECOMP_GPU (Settings > Graphics > Renderer, global or per game: unset=Auto/OpenGL unless the title profile forces software, 1=OpenGL, vulkan=Vulkan renderer, 0=Software); with RECOMP_GPU=vulkan ShellActivity sets RECOMP_VK_DRIVER_DIR/_LIB/_ID + RECOMP_VK_HOOK_DIR from the selected Vulkan driver (Settings > Graphics > Vulkan driver, per-game choice wins; unset = system Vulkan driver; RECOMP_VK_DRIVER=system in recomp.cfg forces the system driver) and logs one [DRIVER] line (console/renderer/selected/applied); Vulkan probe failure falls back to GLES natively\n");
         readme.append("# current-session.log: uid logcat tail dumped at bundle time (newest session, running or not)\n");
+        readme.append("# gpu-state.txt: [GPUSIG] one-frame GPU captures (Settings > Advanced > Capturar estado da GPU), when armed\n");
         readme.append("# last-game.log: ").append(dumped ? "fresh exit-info dump" : "rotated copy kept (fresh dump unavailable)").append('\n');
         if (!haveLast)
             readme.append("# WARNING: no last-game.log\n");
@@ -125,6 +136,8 @@ public class LogProvider extends ContentProvider {
         if (crumbs.isFile()) { entries.add(new File[] {crumbs}); names.add("breadcrumbs.txt"); }
         File gameLog = gameLogFile(c);
         if (gameLog.isFile()) { entries.add(new File[] {gameLog}); names.add("game.log"); }
+        File gpuState = gpuStateFile(c);
+        if (gpuState.isFile()) { entries.add(new File[] {gpuState}); names.add("gpu-state.txt"); }
         collect(entries, names, readme, new File(c.getFilesDir(), "journal"), "journal/", ".jsonl");
         File work = new File(c.getFilesDir(), "work");
         File[] titles = work.listFiles();

@@ -129,6 +129,15 @@ final class PrepareRunner {
         return status.opt;
     }
 
+    /** v19 preparation mode, in status.json and for the command (before begin()). */
+    void setMode(String mode) {
+        status.mode = PrepareMode.norm(mode);
+    }
+
+    String mode() {
+        return status.mode;
+    }
+
     /** A Prepare started again after its process died (XBA-128): prepare.log is kept and appended to. */
     void setResumes(int n) {
         status.resumes = n;

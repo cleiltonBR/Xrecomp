@@ -93,7 +93,7 @@ final class RecompConfig {
      *  for software), « 1 » OpenGL ES, « vulkan » the Vulkan renderer (the selected Vulkan driver, VkDrivers),
      *  « 0 » software. A game can have its own (GameSettings), like every option here. */
     static final String ENV_GPU = "RECOMP_GPU";
-    static final String GPU_OPENGL = "1", GPU_VULKAN = "vulkan", GPU_SOFTWARE = "0";
+    static final String GPU_OPENGL = "1", GPU_VULKAN = "vulkan", GPU_VULKAN_HAKUX = "vulkan-hakux", GPU_SOFTWARE = "0";
     /** Async shader/pipeline compilation (Settings › Graphics): unset/« 1 » on (the GLES back end compiles on a
      *  worker thread / KHR_parallel_shader_compile, the Vulkan back end on its pipeline worker; a draw whose
      *  program is not ready yet is skipped briefly instead of stalling the frame), « 0 » compile at the draw.
@@ -177,7 +177,9 @@ final class RecompConfig {
         new Option(Section.GRAPHICS, R.string.OPT_GPU, R.string.OPT_GPU_DETAIL,
                    keys(ENV_GPU),
                    new Choice(R.string.VAL_AUTO, (String)null), new Choice(R.string.VAL_GPU_GL, GPU_OPENGL),
-                   new Choice(R.string.VAL_GPU_VULKAN, GPU_VULKAN), new Choice(R.string.VAL_GPU_CPU, GPU_SOFTWARE)),
+                   new Choice(R.string.VAL_GPU_VULKAN, GPU_VULKAN),
+                   new Choice(R.string.VAL_GPU_VULKAN_HAKUX, GPU_VULKAN_HAKUX),
+                   new Choice(R.string.VAL_GPU_CPU, GPU_SOFTWARE)),
         new Option(Section.GRAPHICS, R.string.OPT_ASYNC_SHADERS, R.string.OPT_ASYNC_SHADERS_DETAIL,
                    keys(ENV_ASYNC_SHADERS),
                    new Choice(R.string.VAL_ON, (String)null), new Choice(R.string.VAL_OFF, "0")),

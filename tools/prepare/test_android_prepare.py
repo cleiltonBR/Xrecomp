@@ -557,7 +557,9 @@ def test_android_pack_json_cpu_features(tmp_path, monkeypatch):
 
 
 def test_android_stamps_follow_the_toolkit_digest(tmp_path, monkeypatch):
-    """A new commit with the same toolkit tree keeps the steps done; another tree starts over (XBA-127)."""
+    """v19: an app update (another toolkit tree, same XBE) keeps every stamp -- the Prepare is a
+    relink reusing analysis/lift/objects, so a prepared game stays prepared. Only an explicit
+    --refresh-toolkit starts over; another XBE always does."""
     from tools.prepare import android
     xbe = tmp_path / "default.xbe"
     xbe.write_bytes(b"XBEH synthetic")
@@ -610,9 +612,14 @@ def test_android_stamps_follow_the_toolkit_digest(tmp_path, monkeypatch):
     host.commit = "c2"                          # an app update that changed only Java
     r = identify()
     assert r.stamp.get("disasm") and r.stamp["toolkit_sha256"] == "11" * 32
-    digest[0] = "22" * 32                       # the lifter changed
+    digest[0] = "22" * 32                       # the lifter changed (app updated)
     r = identify()
-    assert "disasm" not in r.stamp and r.stamp["toolkit_sha256"] == "22" * 32 and r.stamp["toolkit"] == "c2"
+    assert r.stamp.get("disasm") and r.toolkit_migrated
+    assert r.stamp["toolkit_sha256"] == "22" * 32 and r.stamp["migrated_from"] == "11" * 32
+    a.refresh_toolkit = True                    # explicit manual refresh: start over
+    digest[0] = "33" * 32
+    r = identify()
+    assert "disasm" not in r.stamp and r.stamp["toolkit_sha256"] == "33" * 32
 
 
 def test_android_pack_json_images(tmp_path, monkeypatch):
@@ -662,7 +669,7 @@ def test_android_other_images(tmp_path, monkeypatch):
     r.other_images()
     assert [rel for rel, _, _ in r.images] == ["game.xbe"]
     assert ("unrelated.xbe", "identify") not in ran and ("menu.xbe", "compile") in ran
-    assert any("sub/menu.xbe left out: COMPILE_FAILED" in m for m in lines)
+    assert any("sub/menu.xbe ficou de fora: COMPILE_FAILED" in m for m in lines)
     assert os.path.isdir(os.path.join(a.work, "images", "game.xbe"))
 
 
@@ -703,7 +710,7 @@ def test_android_other_images_lazy(tmp_path, monkeypatch):
     assert r.images == [] and ran == []
     assert sorted(r.lazy_images) == ["game.xbe", "intro.xbe", "sub/menu.xbe"]
     assert r.image_libs() == {"game.xbe": "", "intro.xbe": "", "sub/menu.xbe": ""}
-    assert any("3 more image(s) prepared on their first launch" in m for m in lines)
+    assert any("3 imagem(ns) preparada(s) na primeira abertura" in m for m in lines)
     # « Prepare game.xbe » in the app: images.want (any case, '\\').
     (tmp_path / "work" / android.IMAGES_WANT).write_text("\\GAME.XBE\n")
     r, _ = run()
@@ -1143,3 +1150,23 @@ def test_compiler_id_is_the_binary_not_its_mtime(tmp_path):
     (objs / "x.o").write_bytes(b"")
     cc.prune(str(objs), [])
     assert os.listdir(str(objs)) == [cc.COMPILER_FILE]
+
+
+def test_android_complete_mode_pack_json(tmp_path, monkeypatch):
+    """v19 complete preparation: pack.json says prepare_mode=complete and, honestly, whether it
+    finished complete; a failed image means done=false with the image named, never faked."""
+    from tools.prepare import android
+    a = _Args(tmp_path, "libmain.so")
+    a.prepare_mode = "complete"
+    os.makedirs(a.work, exist_ok=True)
+    r = android.Run(a, None)
+    assert r.complete_mode() and r.wanted_images() is None     # every image, one run
+    r.images_total, r.images = 2, [("game.xbe", [], "w")]
+    r.images_failed = ["menu.xbe"]
+    info = r.complete_info({"functions": 10})
+    assert info["done"] is False and info["failed_images"] == ["menu.xbe"] and info["built"] == 1
+    r.images_failed, r.images = [], [("game.xbe", [], "w"), ("menu.xbe", [], "w")]
+    assert r.complete_info()["done"] is True
+    # An old caller without the flag is quick, never complete.
+    r2 = android.Run(_Args(tmp_path, "libmain.so"), None)
+    assert not r2.complete_mode() and r2.wanted_images() == set()

@@ -333,6 +333,46 @@ final class Pack {
         return "on".equals(v) || "off".equals(v) ? v : null;
     }
 
+    /**
+     * v19: how the pack was prepared (pack.json "prepare_mode"): "complete" only when the pack
+     * itself says so -- an old pack without the field is quick, never complete.
+     */
+    static String prepareMode(File filesDir, String titleId) {
+        return PrepareMode.norm(hashField(filesDir, titleId, "prepare_mode"));
+    }
+
+    /**
+     * v19: a complete-mode pack that did not finish complete (an image failed or stayed lazy):
+     * the names of what is missing, for Home/Manage to say honestly; null when the pack is
+     * complete, quick, or says nothing.
+     */
+    static String incompleteImages(File filesDir, String titleId) {
+        String id = normTitleId(titleId);
+        if (id == null)
+            return null;
+        File json = new File(packDir(filesDir, id), JSON);
+        if (!json.isFile())
+            return null;
+        try {
+            JSONObject o = new JSONObject(PrepareProtocol.readText(json, 1 << 20));
+            if (!PrepareMode.COMPLETE.equals(o.optString("prepare_mode", "")))
+                return null;
+            JSONObject c = o.optJSONObject("complete");
+            if (c == null || c.optBoolean("done", false))
+                return c == null ? "" : null;
+            java.util.List<String> missing = new java.util.ArrayList<>();
+            org.json.JSONArray failed = c.optJSONArray("failed_images");
+            org.json.JSONArray lazy = c.optJSONArray("lazy_images");
+            for (int i = 0; failed != null && i < failed.length(); i++)
+                missing.add(failed.optString(i));
+            for (int i = 0; lazy != null && i < lazy.length(); i++)
+                missing.add(lazy.optString(i));
+            return String.join(", ", missing);
+        } catch (IOException | JSONException e) {
+            return null;
+        }
+    }
+
     private static String hashField(File filesDir, String titleId, String field) {
         String id = normTitleId(titleId);
         if (id == null)

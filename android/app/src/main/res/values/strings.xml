@@ -139,6 +139,7 @@
     <string name="LANG_ZH" translatable="false">中文</string>
     <string name="OPEN_DIRECTLY_DETAIL">On: the app icon starts the game straight away when it is set up. Off: this screen shows first, with Play selected.</string>
     <string name="SETTINGS_SAVED">Saved. Applied the next time the game starts.</string>
+    <string name="OPT_GPU_GAME_OVERRIDE">Saved. Note: %1$d game(s) have their own renderer in Game settings, which wins over this one for them.</string>
     <string name="SETTINGS_SAVED_RUNNING">Saved. The game is running: it uses the new setting after it is restarted.</string>
     <string name="SETTINGS_GAME_RUNNING">The game is running: changes apply the next time it starts.</string>
     <string name="SETTINGS_SAVE_FAILED">Could not save the settings: %1$s</string>
@@ -158,10 +159,11 @@
     <string name="OPT_VSYNC">Vertical sync</string>
     <string name="OPT_VSYNC_DETAIL">On: frames are shown in step with the display, without tearing. Off: frames are shown as soon as they are ready; a little less delay, but the picture can tear. (RECOMP_PRESENT_VSYNC)</string>
     <string name="OPT_GPU">Renderer</string>
-    <string name="OPT_GPU_DETAIL">Auto: OpenGL, unless this game\'s profile asks for software. OpenGL: the game is drawn with OpenGL ES (the device\'s GL driver), many times faster than software. Vulkan: the new Vulkan renderer; it automatically uses the Vulkan driver selected in Settings › Graphics › Vulkan driver (a Mesa Turnip driver when one is chosen, otherwise the device\'s own), and falls back to OpenGL if Vulkan cannot start. Software: drawn by the CPU, slower, for comparing or when a game shows something wrong on the GPU. If OpenGL cannot start (no OpenGL ES 3.0), the game falls back to software on its own. (RECOMP_GPU; Vulkan is RECOMP_GPU=vulkan)</string>
+    <string name="OPT_GPU_DETAIL">Auto: OpenGL, unless this game\'s profile asks for software. OpenGL: the game is drawn with OpenGL ES (the device\'s GL driver), many times faster than software. Vulkan: the new Vulkan renderer; it automatically uses the Vulkan driver selected in Settings › Graphics › Vulkan driver (a Mesa Turnip driver when one is chosen, otherwise the device\'s own), and falls back to OpenGL if Vulkan cannot start. Vulkan (HakuX): the transplanted hakuX Vulkan renderer (v30: it really draws, with the selected Vulkan driver — a Turnip driver when one is chosen; the FPS plate reads HAKUX only while it draws. The launch decision waits until guest memory is ready; if a requirement is missing it falls back to the current Vulkan renderer, shows a warning on screen, and the [GPUHAKUX] log says why; it never pretends to draw. v28 stopped a GPU landing into guest memory being mistaken for a guest write, and v29 synchronises the present with the flip frame: the presenter waits (at most 20 ms) for the new frame to arrive before reading it, instead of reading the previous one and holding it -- that was repeating frames and cutting unique frames per second -- holds without copying when the new frame does not arrive, and also holds the dark incomplete frame (much darker than the previous one) for at most 2 presents). v30 drains the decoder before DMA_GET advances, so dynamic vertex buffers are copied before the guest may overwrite them, and the dark-frame guard also covers the mean range gameplay actually lives in. Software: drawn by the CPU, slower, for comparing or when a game shows something wrong on the GPU. If OpenGL cannot start (no OpenGL ES 3.0), the game falls back to software on its own. (RECOMP_GPU; Vulkan is RECOMP_GPU=vulkan)</string>
     <string name="VAL_GPU_CPU">Software</string>
     <string name="VAL_GPU_GL">OpenGL</string>
     <string name="VAL_GPU_VULKAN">Vulkan</string>
+    <string name="VAL_GPU_VULKAN_HAKUX">Vulkan (HakuX)</string>
     <string name="OPT_ASYNC_SHADERS">Async shader compilation</string>
     <string name="OPT_ASYNC_SHADERS_DETAIL">On: new shaders and pipelines compile in the background (OpenGL and Vulkan) instead of stalling the frame that first needs them; an object can be missing for a frame or two while its shader compiles, and the small \u201cSHADERS: COMPILING\u2026\u201d badge shows while that happens. Compiled pipelines are kept in a cache on disk, so later starts compile less. Off: compile at the draw, as before \u2014 nothing is ever missing, but a new area can hitch. No effect with the software renderer. (RECOMP_GPU_ASYNC_SHADERS)</string>
     <string name="OPT_GPU_FPS_CAP">Frame cap</string>
@@ -218,7 +220,7 @@
     <!-- About -->
     <string name="ABOUT_TAGLINE">Built on the xboxrecomp runtime</string>
     <string name="ABOUT_TEXT">A statically recompiled game, run by XRecomp (the xboxrecomp runtime) on Android arm64. No game data is included: the app reads the copy you set up from a disc you own.</string>
-    <string name="ABOUT_LICENCE">XRecomp and xboxrecomp: MIT. SDL2: zlib. CPython: PSF. LLVM: Apache 2.0 with LLVM exceptions. Capstone: BSD.</string>
+    <string name="ABOUT_LICENCE">XRecomp and xboxrecomp: MIT. Vulkan (HakuX) renderer transplanted from hakuX (GPL-3.0-or-later) — credits in About › Licences. SDL2: zlib. CPython: PSF. LLVM: Apache 2.0 with LLVM exceptions. Capstone: BSD.</string>
     <string name="ABOUT_LEGAL">Not affiliated with or endorsed by the console\'s or the game\'s makers. Use only games you own.</string>
     <string name="LICENCES">Licences</string>
     <string name="LICENCES_MISSING">The licence texts are missing from this build: see NOTICE and LICENSES/ in the source repository.</string>
@@ -296,9 +298,13 @@
     <string name="SHARE_LAST_GAME_LOG_DETAIL">After a game closed or crashed: what it logged, how it ended and the crash\'s backtrace, in one text file to send to whatever app you pick. It holds no game data.</string>
     <string name="SHARE_LAST_GAME_LOG_RUNNING">A game is running: share its log from its own menu, or quit it first.</string>
     <string name="SHARE_LAST_GAME_LOG_SUBJECT">XRecomp: the last game\'s log</string>
-    <string name="SHARE_DIAG_LOG">Compartilhar logs (diagnóstico)</string>
-    <string name="SHARE_DIAG_LOG_DETAIL">Build de diagnóstico: depois de fechar o jogo (inclusive na tela preta), envia um ZIP com o log completo da última sessão, breadcrumbs, journal e discovered.jsonl. Sem dados do jogo.</string>
-    <string name="SHARE_DIAG_LOG_SUBJECT">XRecomp Logs: pacote de diagnóstico</string>
+    <string name="SHARE_DIAG_LOG">Share logs (diagnostic)</string>
+    <string name="SHARE_DIAG_LOG_DETAIL">Diagnostic build: after closing the game (including on a black screen), sends a ZIP with the full log of the last session, breadcrumbs, journal and discovered.jsonl. No game data.</string>
+    <string name="SHARE_DIAG_LOG_SUBJECT">XRecomp Logs: diagnostic package</string>
+    <string name="GPU_CAPTURE">Capture GPU state</string>
+    <string name="GPU_CAPTURE_DETAIL">Arms a one-frame GPU capture ([GPUSIG]): the next frame the game draws is recorded signature by signature, in Vulkan or OpenGL, and goes into the diagnostic ZIP (gpu-state.txt). Use it in the scene with the problem, then share the logs.</string>
+    <string name="GPU_CAPTURE_ARMED">GPU capture armed: the next frame drawn will be recorded. Play to the problem scene, then share the logs (diagnostic).</string>
+    <string name="GPU_CAPTURE_FAILED">Could not arm the GPU capture.</string>
     <string name="REPORT_BUTTON">Send report</string>
     <string name="REPORT_TITLE">Send a report</string>
     <string name="REPORT_EXPLAIN">Sent to the XRecomp developers only if you choose Send: what is below and the log, without folders, addresses or links. No game data, no account.</string>
@@ -376,6 +382,17 @@
     <string name="SELF_HEAL_DETAIL">On: when a run meets code the preparation missed, the app prepares the game again by itself (after a crash, then starts it again), with a note you can act on. Off: it offers Prepare again instead.</string>
     <string name="SELF_HEAL_ON">Self-healing on.</string>
     <string name="SELF_HEAL_OFF">Self-healing off: Prepare again is offered instead.</string>
+    <string name="PREPARE_MODE">Preparation</string>
+    <string name="PREPARE_MODE_DETAIL">Complete (default): one preparation builds everything — every image of the disc, fully optimised — and nothing is left for background rounds afterwards; a prepared game stays prepared across app updates. Quick: only if you choose it — the main image first, the rest on demand, with background improvement rounds.</string>
+    <string name="PREPARE_MODE_COMPLETE">Complete (default)</string>
+    <string name="PREPARE_MODE_QUICK">Quick</string>
+    <string name="PREPARE_MODE_COMPLETE_NOTE">Complete preparation: everything in one go, no background rounds.</string>
+    <string name="PREPARE_MODE_QUICK_NOTE">Quick preparation: main image first, the rest on demand.</string>
+    <string name="PREPARE_KEEPS_COMPLETE">Complete preparation: every image of the disc is built now, in one go. You can leave the app: it carries on. When it finishes, nothing is left to prepare in the background.</string>
+    <string name="HOME_INCOMPLETE">Complete preparation unfinished: missing %1$s</string>
+    <string name="HOME_INCOMPLETE_NOTE">The complete preparation did not finish everything: the image(s) above failed or were left for later. The game plays; Prepare again tries to complete it.</string>
+    <string name="MANAGE_OLDER_TOOLKIT">Prepared by an older version of the app</string>
+    <string name="MANAGE_OLDER_TOOLKIT_DETAIL">The game stays prepared and plays as before across app updates. Prepare again only if you want this version\'s fixes; it reuses the previous analysis and objects.</string>
     <string name="BOTTOM_SCREEN">Bottom screen</string>
     <string name="BOTTOM_SCREEN_DETAIL">Panel: the game\'s card and buttons here, and in the game the Xbox buttons the device lacks (Black, White, Back, Start) and a few tools. Black: the second screen stays black. Off: the app leaves it to the system.</string>
     <string name="BOTTOM_SCREEN_SAVED">Bottom screen: %1$s.</string>

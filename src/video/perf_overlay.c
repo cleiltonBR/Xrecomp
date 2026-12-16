@@ -14,6 +14,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <strings.h>   /* strcasecmp */
+#else
+#define strcasecmp _stricmp
+#endif
 #include <unistd.h>
 #ifdef _WIN32
 /* The console runtimes on Windows (XBA-278): the process's CPU time from GetProcessTimes, no peak RSS. */
@@ -118,12 +123,27 @@ static void fps_window(uint64_t now_ms, double fps, double *mean, double *min)
     *mean = sum / s_win_n;
 }
 
+extern int nv2a_hakux_is_drawing(void) __attribute__((weak));
+extern int nv2a_hakux_warning_text(char *, size_t) __attribute__((weak));
 /* The graphics API in use, from RECOMP_GPU (fb_present_sdl.c): vulkan, 0 the
  * software rasteriser, anything else (1, unset) OpenGL. */
 static const char *gpu_api_name(void)
 {
+    /* The effective RECOMP_GPU as exported for this launch (per-game over
+     * Settings); the Vulkan back end rewrites it to "gles" when its probe
+     * falls back, so the plate names the API actually drawing. Spelling
+     * is case-insensitive, as the back end's own test is. */
     const char *e = getenv("RECOMP_GPU");
-    if (e && !strcmp(e, "vulkan"))
+    /* v26: HAKUX only while the transplant is the registered drawer
+     * (weak: absent in builds without it). RECOMP_GPU alone is not
+     * proof -- it also reads vulkan-hakux while the launch decision
+     * is pending, and the plate must never claim a drawer that is
+     * not drawing. */
+    if (e && !strcasecmp(e, "vulkan-hakux"))
+        return nv2a_hakux_is_drawing && nv2a_hakux_is_drawing()
+            ? "HAKUX" : "HAKUX?";
+
+    if (e && (!strcasecmp(e, "vulkan") || !strcasecmp(e, "vk")))
         return "VULKAN";
     if (e && !strcmp(e, "0"))
         return "SOFTWARE";
@@ -278,7 +298,7 @@ int perf_overlay_tick(uint64_t now_ms, uint64_t flips, uint32_t draws, const cha
         if (draws == PERF_OVERLAY_NO_DRAWS)
             snprintf(s_lines[n++], LINE_CHARS, "FPS %.1f  %.1f MS", s_fps, s_fps > 0.05 ? 1000.0 / s_fps : 0.0);
         else
-            snprintf(s_lines[n++], LINE_CHARS, "FPS %.1f  %.1f MS  DRAWS %u", s_fps,
+            snprintf(s_lines[n++], LINE_CHARS, "FPS %.1f  %.1f MS  DESENHOS %u", s_fps,
                      s_fps > 0.05 ? 1000.0 / s_fps : 0.0, (unsigned)draws);
         /* The plate's lower line: mean/minimum over ~10 s, and the API on the
          * Xbox (a draw count says so; the consoles have no RECOMP_GPU choice). */
@@ -323,9 +343,9 @@ int perf_overlay_tick(uint64_t now_ms, uint64_t flips, uint32_t draws, const cha
                  s_fg_real / 100, s_fg_real % 100 / 10, s_fg_shown / 100, s_fg_shown % 100 / 10,
                  s_fg_gen_us / 1000, s_fg_gen_us % 1000 / 100);
     else if (s_fg_state == 2)
-        snprintf(s_lines[n++], LINE_CHARS, "LSFG OFF");
+        snprintf(s_lines[n++], LINE_CHARS, "LSFG DESLIGADO");
     else if (s_fg_state == 3)
-        snprintf(s_lines[n++], LINE_CHARS, "LSFG WAITING");
+        snprintf(s_lines[n++], LINE_CHARS, "LSFG AGUARDANDO");
 
     rss = rss_mb();
     if (sys_mem_mb(&used, &total) == 0)
@@ -488,7 +508,7 @@ static int render_plate(uint32_t **buf, int *out_w, int *out_h)
     char big[16] = "--", ms[16] = "--", draws[24] = "";
     double fps = 0, frame_ms = 0;
     unsigned nd = 0;
-    int have = sscanf(s_lines[0], "FPS %lf %lf MS DRAWS %u", &fps, &frame_ms, &nd) >= 2;
+    int have = sscanf(s_lines[0], "FPS %lf %lf MS DESENHOS %u", &fps, &frame_ms, &nd) >= 2;
     int i, cols = 0, content_w, header_w, right_w, ms_w, w, h, x0 = 6, pad_y = 3;
     int header_h = 17, lines_y, big_w, fps_w;
     uint32_t *px;
@@ -496,8 +516,8 @@ static int render_plate(uint32_t **buf, int *out_w, int *out_h)
     if (have) {
         snprintf(big, sizeof big, "%.0f", fps);
         snprintf(ms, sizeof ms, "%.1f", frame_ms);
-        if (strstr(s_lines[0], "DRAWS"))
-            snprintf(draws, sizeof draws, "DRAWS %u", nd);
+        if (strstr(s_lines[0], "DESENHOS"))
+            snprintf(draws, sizeof draws, "DESENHOS %u", nd);
     }
     for (i = 1; i < s_nlines; i++) {
         int l = (int)strlen(s_lines[i]);
@@ -630,23 +650,37 @@ void perf_overlay_draw(SDL_Renderer *ren)
 /* ---- the shader badge (XBA-314) ---- */
 
 /* Its text (host_shader_progress_text), pixels and serial: rebuilt only when the text changes. */
-static char s_badge[1][LINE_CHARS];
+static char s_badge[2][LINE_CHARS];
 static uint32_t *s_badge_px;
 static int s_badge_w, s_badge_h, s_badge_shown, s_badge_tex_w, s_badge_tex_h;
 static unsigned s_badge_serial, s_badge_tex_serial;
 
 int perf_overlay_badge_update(uint64_t now_ms)
 {
-    char t[LINE_CHARS];
+    char t[LINE_CHARS], warn[LINE_CHARS];
     int shown = host_shader_progress_text_at(now_ms, t, sizeof t);
+    /* v26: the Vulkan (HakuX) warning (fallback reason / drawing
+     * without image) rides the always-on badge, above the shader
+     * line: a fallback is visible on screen in PT-BR, never silent,
+     * whether or not the FPS overlay is enabled. */
+    int warned = nv2a_hakux_warning_text
+        && nv2a_hakux_warning_text(warn, sizeof warn);
+    int nlines = (warned ? 1 : 0) + (shown ? 1 : 0);
 
     if (!shown)
         t[0] = 0;
-    if (shown == s_badge_shown && !strcmp(t, s_badge[0]))
+    if (!warned)
+        warn[0] = 0;
+    /* Compacted: warning first, shader line under it, no blank row. */
+    if (nlines == s_badge_shown
+            && !strcmp(warned ? warn : t, s_badge[0])
+            && !strcmp(warned && shown ? t : "", s_badge[1]))
         return 0;
-    snprintf(s_badge[0], LINE_CHARS, "%s", t);
-    s_badge_shown = shown && render_text((const char (*)[LINE_CHARS])s_badge, 1, 0xFFFFE070u /* amber */,
-                                         &s_badge_px, &s_badge_w, &s_badge_h);
+    snprintf(s_badge[0], LINE_CHARS, "%s", warned ? warn : t);
+    snprintf(s_badge[1], LINE_CHARS, "%s", warned && shown ? t : "");
+    s_badge_shown = nlines && render_text((const char (*)[LINE_CHARS])s_badge, nlines, 0xFFFFE070u /* amber */,
+                                         &s_badge_px, &s_badge_w, &s_badge_h)
+        ? nlines : 0;
     if (s_badge_shown)
         s_badge_serial++;
     return 1;

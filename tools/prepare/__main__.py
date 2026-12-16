@@ -637,6 +637,12 @@ def main(argv=None):
     an.add_argument("--include-dir", action="append", default=[], metavar="DIR", help="an extra -I")
     an.add_argument("--device-log", metavar="FILE",
                     help="the app's device log (JSON lines: thermal status, compiles allowed now; XBA-128)")
+    an.add_argument("--prepare-mode", choices=("complete", "quick"), default="quick",
+                    help="complete: every image of the disc and -O2 in one Prepare, nothing left for later "
+                         "background rounds (the app's default); quick: default.xbe first, the rest on demand")
+    an.add_argument("--refresh-toolkit", action="store_true",
+                    help="redo every step when the toolkit changed (default: keep the analysis/lift/objects "
+                         "of the same XBE and only relink: a pack stays prepared across app updates)")
     an.add_argument("--all-images", action="store_true",
                     help="build every other image default.xbe names now (default: only those asked with --image, "
                          "in <work>/images.want or already in the pack; the others are built on their first launch)")

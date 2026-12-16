@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "xbox_dev_state.h"   /* save states (XBA-248) */
+#include "nv2a_raw_backend.h" /* v23: raw method tap (hakuX transplant) */
 
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 
@@ -55,6 +56,10 @@ extern void nv2a_pb_exec_report(void);
  * nv2a_pb_exec_constant_word). */
 static void exec_word(uint32_t subch, uint32_t method, uint32_t param)
 {
+    /* v23: the raw tap sees every word BEFORE the constant fast path
+     * below, or SET_TRANSFORM_CONSTANT would never reach a raw back end.
+     * One predictable branch when no raw back end is registered. */
+    nv2a_raw_tap(subch, method, param);
     if (subch == 0 && method >= 0x0B80u && method < 0x0C00u
             && nv2a_pb_exec_constant_word(method, param))
         return;

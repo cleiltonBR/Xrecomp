@@ -140,7 +140,7 @@
     <string name="OPT_VSYNC">Synchro verticale</string>
     <string name="OPT_VSYNC_DETAIL">Activée : les images s\'affichent au rythme de l\'écran, sans déchirure. Désactivée : chaque image s\'affiche dès qu\'elle est prête ; un peu moins de délai, mais l\'image peut se déchirer. (RECOMP_PRESENT_VSYNC)</string>
     <string name="OPT_GPU">Rendu</string>
-    <string name="OPT_GPU_DETAIL">GPU : le jeu est dessiné avec OpenGL ES, bien plus vite qu\'en logiciel. Logiciel : dessiné par le processeur, plus lent, pour comparer ou quand un jeu affiche quelque chose de faux sur le GPU. Auto : GPU, sauf si le profil du jeu demande le logiciel. Si le GPU ne peut pas démarrer (pas d\'OpenGL ES 3.0), le jeu repasse en logiciel tout seul. (RECOMP_GPU)</string>
+    <string name="OPT_GPU_DETAIL">GPU : le jeu est dessiné avec OpenGL ES, bien plus vite qu\'en logiciel. Logiciel : dessiné par le processeur, plus lent, pour comparer ou quand un jeu affiche quelque chose de faux sur le GPU. Auto : GPU, sauf si le profil du jeu demande le logiciel. Si le GPU ne peut pas démarrer (pas d\'OpenGL ES 3.0), le jeu repasse en logiciel tout seul. Vulkan (HakuX) : le moteur de rendu Vulkan de hakuX transplanté (v30 : il dessine réellement, avec le pilote Vulkan sélectionné ; la plaque FPS affiche HAKUX seulement quand il dessine ; la décision attend que la mémoire soit prête ; sinon retour au Vulkan actuel avec avertissement à l\'écran, motif dans le journal [GPUHAKUX] ; v28 a corrigé la confusion entre image écrite par le GPU et écriture du jeu, et v29 synchronise la présentation avec l\'image du flip : le présentateur attend (20 ms au plus) l\'arrivée de la nouvelle image avant de la lire, au lieu de lire la précédente et de la retenir, retient sans copie quand la nouvelle image n\'arrive pas, et retient aussi l\'image sombre incomplète pendant 2 présentations au plus). v30 draine le décodeur avant que DMA_GET avance, pour copier les tampons de sommets dynamiques avant que le jeu puisse les écraser. (RECOMP_GPU)</string>
     <string name="VAL_GPU_CPU">Logiciel</string>
     <string name="VAL_GPU_GL">GPU</string>
     <string name="OPT_ASYNC_SHADERS">Compilation asynchrone des shaders</string>
@@ -269,6 +269,9 @@
     <string name="SHARE_LOG_SUBJECT">Journal de préparation : %1$s (%2$s)</string>
     <string name="SHARE_LAST_GAME_LOG">Partager le journal du dernier jeu</string>
     <string name="SHARE_LAST_GAME_LOG_DETAIL">Après la fermeture ou le plantage d\'un jeu : ce qu\'il a journalisé, comment il s\'est terminé et la trace du plantage, dans un fichier texte à envoyer à l\'application de votre choix. Aucune donnée de jeu.</string>
+    <string name="SHARE_DIAG_LOG">Partager les journaux (diagnostic)</string>
+    <string name="SHARE_DIAG_LOG_DETAIL">Version de diagnostic : après la fermeture du jeu (y compris sur un écran noir), envoie un ZIP avec le journal complet de la dernière session, les breadcrumbs, le journal et discovered.jsonl. Aucune donnée du jeu.</string>
+    <string name="SHARE_DIAG_LOG_SUBJECT">XRecomp Logs : paquet de diagnostic</string>
     <string name="SHARE_LAST_GAME_LOG_RUNNING">Un jeu est lancé : partagez son journal depuis son propre menu, ou quittez-le d\'abord.</string>
     <string name="SHARE_LAST_GAME_LOG_SUBJECT">XRecomp : journal du dernier jeu</string>
     <string name="REPORT_BUTTON">Envoyer le rapport</string>
@@ -348,6 +351,17 @@
     <string name="SELF_HEAL_DETAIL">Activée : quand une partie rencontre du code que la préparation a manqué, l\'application prépare à nouveau le jeu d\'elle-même (après un plantage, puis le relance), avec une note sur laquelle agir. Désactivée : elle propose Préparer à nouveau à la place.</string>
     <string name="SELF_HEAL_ON">Auto-réparation activée.</string>
     <string name="SELF_HEAL_OFF">Auto-réparation désactivée : Préparer à nouveau est proposé à la place.</string>
+    <string name="PREPARE_MODE">Préparation</string>
+    <string name="PREPARE_MODE_DETAIL">Complète (par défaut) : une seule préparation construit tout — chaque image du disque, entièrement optimisée — et rien ne reste pour des tours en arrière-plan ; un jeu préparé le reste après les mises à jour. Rapide : seulement si vous la choisissez — l\'image principale d\'abord, le reste à la demande, avec des tours d\'amélioration en arrière-plan.</string>
+    <string name="PREPARE_MODE_COMPLETE">Complète (par défaut)</string>
+    <string name="PREPARE_MODE_QUICK">Rapide</string>
+    <string name="PREPARE_MODE_COMPLETE_NOTE">Préparation complète : tout en une fois, aucun tour en arrière-plan.</string>
+    <string name="PREPARE_MODE_QUICK_NOTE">Préparation rapide : image principale d\'abord, le reste à la demande.</string>
+    <string name="PREPARE_KEEPS_COMPLETE">Préparation complète : chaque image du disque est construite maintenant, en une fois. Vous pouvez quitter l\'application : elle continue. À la fin, rien ne reste à préparer en arrière-plan.</string>
+    <string name="HOME_INCOMPLETE">Préparation complète inachevée : il manque %1$s</string>
+    <string name="HOME_INCOMPLETE_NOTE">La préparation complète n\'a pas tout terminé : l\'image ou les images ci-dessus ont échoué ou ont été laissées pour plus tard. Le jeu fonctionne ; Préparer à nouveau essaie de la compléter.</string>
+    <string name="MANAGE_OLDER_TOOLKIT">Préparé par une ancienne version de l\'application</string>
+    <string name="MANAGE_OLDER_TOOLKIT_DETAIL">Le jeu reste préparé et fonctionne comme avant après les mises à jour. Préparez à nouveau seulement pour les correctifs de cette version ; l\'analyse et les objets précédents sont réutilisés.</string>
     <string name="BOTTOM_SCREEN">Écran du bas</string>
     <string name="BOTTOM_SCREEN_DETAIL">Panneau : la carte du jeu et ses boutons, et en jeu les boutons Xbox absents de l\'appareil (Noir, Blanc, Back, Start) et quelques outils. Noir : le second écran reste noir. Désactivé : l\'application le laisse au système.</string>
     <string name="BOTTOM_SCREEN_SAVED">Écran du bas : %1$s.</string>
@@ -527,4 +541,5 @@
     <string name="UPD_FAILED">La mise à jour a échoué : %1$s</string>
     <string name="UPD_BAD_APK">Le fichier téléchargé n\'est pas une mise à jour de cette app (%1$s) : rien n\'a été installé.</string>
     <string name="UPD_UPDATED">XRecomp est à jour : %1$s.</string>
+    <string name="VAL_GPU_VULKAN_HAKUX">Vulkan (HakuX)</string>
 </resources>

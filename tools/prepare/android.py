@@ -92,6 +92,15 @@ class Run:
         self.sources = []
         self.tools_peak_kb = 0
         self.cpu_features = ()        # tools/prepare/cpu.py: what the objects are compiled for (pack.json)
+        # v19, complete preparation (the app's default): every image in this one run, pack.json says
+        # honestly whether it finished complete. Old callers without the flag keep the quick policy.
+        self.mode = getattr(a, "prepare_mode", None) or "quick"
+        self.images_total = 0
+        self.images_failed = []       # disc paths that failed (complete mode: pack not marked complete)
+        self.toolkit_migrated = False
+
+    def complete_mode(self):
+        return self.mode == "complete"
 
     # ── helpers ──
 
@@ -107,18 +116,18 @@ class Run:
             frac = 1.0 - math.exp(-t / max(expect, 1.0))
             n = early.count() if early is not None else 0
             self.rep.progress(step, min(hi - 1, lo + (hi - lo) * frac),
-                              "%s, %d file(s) compiled meanwhile" % (msg, n) if n else msg)
+                              "%s, %d arquivo(s) compilados enquanto isso" % (msg, n) if n else msg)
         self.rep.progress(step, lo, msg)
         rc, secs = self.procs.run_logged([self.py, "-m"] + args, self.log, cwd=self.m.ROOT, on_tick=tick, peak=peak)
         if rc != 0:
             raise cc.StepError(code, "%s failed (exit %d), see %s" % (args[0], rc, self.log))
-        self.rep.progress(step, hi, "%s done in %.0f s" % (args[0].split(".")[-1], secs))
+        self.rep.progress(step, hi, "%s concluido em %.0f s" % (args[0].split(".")[-1], secs))
         return secs
 
     # ── the steps ──
 
     def identify(self):
-        self.rep.progress(1, 0, "finding default.xbe")
+        self.rep.progress(1, 0, "procurando o default.xbe")
         try:
             xbe, self.data_dir, self.image = self.m.find_xbe(self.a.source, self.work)
         except SystemExit as e:
@@ -154,9 +163,24 @@ class Run:
         # only Java or the shell's .c files keeps the steps done (XBA-127).
         self.toolkit_sha = toolkit.digest()
         self.stamp = {} if self.a.force else self.m.read_stamp(self.stamp_path)
-        if self.stamp.get("xbe") != h or self.stamp.get("toolkit_sha256") != self.toolkit_sha:
+        if self.stamp.get("xbe") != h:
+            # Another XBE (or none prepared yet): nothing of the old analysis may be reused.
             self.stamp = {}
             self.save_stamp(xbe=h, toolkit=self.toolkit, toolkit_sha256=self.toolkit_sha)
+        elif self.stamp.get("toolkit_sha256") != self.toolkit_sha:
+            if getattr(self.a, "refresh_toolkit", False):
+                # Only on an explicit manual request: redo everything with the new toolkit.
+                self.stamp = {}
+                self.save_stamp(xbe=h, toolkit=self.toolkit, toolkit_sha256=self.toolkit_sha)
+            else:
+                # v19: the app was updated, the game is the same. Keep every stamp (analysis, lift,
+                # objects): this Prepare becomes a relink reusing them, so a prepared game stays
+                # prepared across app versions instead of starting over.
+                self.toolkit_migrated = True
+                self.save_stamp(toolkit=self.toolkit, toolkit_sha256=self.toolkit_sha,
+                                migrated_from=self.stamp.get("toolkit_sha256", ""))
+                self.rep.progress(1, 50, "app atualizado: reaproveitando a preparacao anterior "
+                                         "(analise e objetos mantidos, so relink)")
         # Steps a killed or repeated Prepare finds done already (pack.json "prepare" "skipped", XBA-128).
         self.steps.skipped = [k for k in ("parse", "disasm", "func_id", "abi", "lift", "link") if self.stamp.get(k)]
         self.xjson = os.path.splitext(self.xbe)[0] + "_analysis.json"
@@ -210,7 +234,7 @@ class Run:
             disc = discovered.refresh(self.work, self.xbe, os.path.join(d, "functions.json"),
                                       self.xjson, log=lambda m: self.rep.progress(2, 0, m.strip()))
         except Exception as e:
-            self.rep.progress(2, 0, "discovered.jsonl not used: %s" % e)
+            self.rep.progress(2, 0, "descobertas anteriores nao usadas: %s" % e)
         if disc:
             disasm += ["--seed-functions", disc]
         # Also when the seeds file went away (removed to drop a bad seed): the
@@ -236,22 +260,22 @@ class Run:
         )
         for i, (name, lo, hi, expect, args) in enumerate(steps):
             if self.stamp.get(name):
-                self.rep.progress(2, hi, "%s up to date" % name)
+                self.rep.progress(2, hi, "%s ja pronto (reaproveitado)" % name)
                 continue
             # A redone sub-step invalidates the ones after it.
             for later in [s[0] for s in steps[i + 1:]] + ["lift"]:
                 self.stamp.pop(later, None)
-            self.py_step(args, 2, lo, hi, "analysing: %s" % name, expect, "ANALYSE_FAILED")
+            self.py_step(args, 2, lo, hi, "analisando: %s" % name, expect, "ANALYSE_FAILED")
             self.save_stamp(**{name: True})
             if name == "disasm":        # how many functions, static discovery's share (XBA-137)
                 counts = discovered.counts_line(discovered.analysis_counts(an))
                 if counts:
                     self.rep.progress(2, hi, counts)
         self.an = an
-        self.rep.progress(2, 100, "analysis done")
+        self.rep.progress(2, 100, "analise concluida")
 
     def lift(self):
-        self.rep.progress(3, 0, "assembling the title project")
+        self.rep.progress(3, 0, "montando o projeto do jogo")
         proj = os.path.join(self.work, "project")
         self.m.assemble_project(proj, self.profile, self.info)
         extra = os.path.join(proj, "src", "extra")
@@ -270,7 +294,7 @@ class Run:
         if xmv_key:
             key = "%s|xmv:%s" % (key, xmv_key)
         if self.stamp.get("lift") == key and os.listdir(gen):
-            self.rep.progress(3, 100, "lift up to date (%d C files)" % len(os.listdir(gen)))
+            self.rep.progress(3, 100, "codigo ja pronto (%d arquivos C reaproveitados)" % len(os.listdir(gen)))
         else:
             # Drop the old stamp before the old C (XBA-138): a run killed in
             # the lift leaves gen/ half written, and a stamp still naming an
@@ -299,7 +323,7 @@ class Run:
             early = self.start_early(gen)
             peak = []
             try:
-                self.py_step(args, 3, 2, 100, "lifting to C", 30 * mb, "LIFT_FAILED", early, peak)
+                self.py_step(args, 3, 2, 100, "convertendo para C", 30 * mb, "LIFT_FAILED", early, peak)
                 self.lift_peak_kb = peak[0] if peak else None
                 if self.lift_peak_kb:
                     self.compile_stats["lift_peak_kb"] = self.lift_peak_kb
@@ -319,7 +343,7 @@ class Run:
                 self.save_stamp(lift=key, lift_health=health)
             else:
                 self.save_stamp(lift=key)
-            self.rep.progress(3, 100, "%d C files" % len(os.listdir(gen))
+            self.rep.progress(3, 100, "%d arquivos C" % len(os.listdir(gen))
                               + ("; cut bodies " + cut if cut else "")
                               + ("; lift health: " + words if words else ""))
         self.proj = proj
@@ -367,11 +391,11 @@ class Run:
             self.tools_peak_kb = max(self.pre_lift_peak_kb, self.lift_peak_kb)
         else:
             self.tools_peak_kb = metrics.children_peak_kb()
-        self.rep.progress(4, 0, "compiling %d files, %d jobs, -O%s, %s" % (len(sources), jobs, a.opt,
+        self.rep.progress(4, 0, "compilando %d arquivos, %d tarefas, -O%s, %s" % (len(sources), jobs, a.opt,
                                                                           cpu.describe(self.cpu_features)))
 
         def prog(done, total, now, eta):
-            self.rep.progress(4, done * 100 // max(1, total), "%d/%d files (%d compiled)" % (done, total, now),
+            self.rep.progress(4, done * 100 // max(1, total), "%d/%d arquivos (%d compilados)" % (done, total, now),
                               eta)
         self.objects, n = cc.compile_all(sources, flags, tc, os.path.join(self.work, "obj"), jobs,
                                          log=self.log, on_progress=prog, limit=limit, stats=self.compile_stats,
@@ -383,8 +407,8 @@ class Run:
               "held_ms=%d hashed=%d" % (jobs, os.cpu_count(), len(sources), n, len(sources) - n, e or 0,
                                         round(self.compile_stats.get("held_s", 0) * 1000),
                                         self.compile_stats.get("hashed", 0)), flush=True)
-        self.rep.progress(4, 100, "%d files, %d compiled%s" % (len(sources), n,
-                                                               ", %d of them while lifting" % e if e else ""))
+        self.rep.progress(4, 100, "%d arquivos, %d compilados%s" % (len(sources), n,
+                                                               ", %d durante a conversao" % e if e else ""))
         self.compiled = n
 
     def wanted_images(self):
@@ -393,7 +417,7 @@ class Run:
         « Images »): those asked with --image, those the app asked for in
         <work>/images.want, and those the current pack has a library for (a
         Prepare again keeps them)."""
-        if getattr(self.a, "all_images", False):
+        if getattr(self.a, "all_images", False) or self.complete_mode():
             return None
         want = {image_norm(x) for x in (getattr(self.a, "image", None) or [])}
         try:
@@ -425,6 +449,7 @@ class Run:
         with open(self.xbe, "rb") as f:
             named = _named_xbes(f.read())
         others = [(rel, p) for rel, p in disc_xbes(disc, self.work, named) if rel.lower() != "default.xbe"]
+        self.images_total = len(others)
         want = self.wanted_images()
         for rel, p in others[:IMAGES_MAX]:
             if want is not None and image_norm(rel) not in want:
@@ -444,14 +469,16 @@ class Run:
                 r.lift()
                 r.compile()
             except cc.StepError as e:
-                self.rep.progress(4, 99, "%s left out: %s %s" % (rel, e.code, e.msg))
+                self.images_failed.append(rel)
+                self.rep.progress(4, 99, "%s ficou de fora: %s %s" % (rel, e.code, e.msg))
                 continue
             self.images.append((rel, r.objects, r.work))
         if self.lazy_images:
-            self.rep.progress(4, 99, "%d more image(s) prepared on their first launch: %s"
+            self.rep.progress(4, 99, "%d imagem(ns) preparada(s) na primeira abertura: %s"
                               % (len(self.lazy_images), ", ".join(self.lazy_images)))
         if others[IMAGES_MAX:]:
-            self.rep.progress(4, 99, "%d more image(s) left out (at most %d)" % (len(others) - IMAGES_MAX, IMAGES_MAX))
+            self.images_failed.extend(rel for rel, _ in others[IMAGES_MAX:])
+            self.rep.progress(4, 99, "%d imagem(ns) de fora (maximo %d)" % (len(others) - IMAGES_MAX, IMAGES_MAX))
 
     def image_libs(self):
         """{disc path: library file name} for pack.json "images", "" for an
@@ -461,11 +488,24 @@ class Run:
             libs.setdefault(rel, "")
         return libs
 
+    def complete_info(self, counts=None):
+        """pack.json "complete" (complete mode only): what this one Prepare built, honestly.
+        done is true only when every image of the disc was built: a failed or lazy image is
+        named, never hidden behind a "complete" mark."""
+        built = len(self.images)
+        return {"done": not self.images_failed and not self.lazy_images
+                        and built >= min(self.images_total, IMAGES_MAX),
+                "images_total": self.images_total, "built": built,
+                "failed": len(self.images_failed), "failed_images": list(self.images_failed),
+                "lazy_images": list(self.lazy_images),
+                "toolkit_migrated": bool(self.toolkit_migrated),
+                "discovery": counts or {}}
+
     def make_pack(self):
         a = self.a
         packs = os.path.abspath(a.pack_dir)
         os.makedirs(packs, exist_ok=True)
-        self.rep.progress(5, 0, "linking libtitle.so")
+        self.rep.progress(5, 0, "ligando a biblioteca do jogo")
         h = hashlib.sha256()
         for o in self.objects:
             h.update(os.path.basename(o).encode() + b"\n")
@@ -476,6 +516,9 @@ class Run:
         h.update(("|env_force=%s" % json.dumps(self.env_force, sort_keys=True)).encode())
         h.update(("|layers=%s" % ",".join(self.layers)).encode())
         h.update(("|cpu=%s" % cpu.text(self.cpu_features)).encode())
+        h.update(("|mode=%s" % self.mode).encode())
+        if self.complete_mode():
+            h.update(("|complete=%s" % json.dumps(self.complete_info(), sort_keys=True)).encode())
         for rel, objects, _ in self.images:
             h.update(("|image=%s:" % rel).encode())
             for o in objects:
@@ -491,8 +534,11 @@ class Run:
                 and meta.get("images", {}) == images
                 and meta.get("toolkit_sha256", "") == self.toolkit_sha
                 and meta.get("cpu_features", "") == cpu.text(self.cpu_features)
+                and meta.get("prepare_mode", "quick") == self.mode
+                and (not self.complete_mode()
+                     or (meta.get("complete") or {}).get("done") == self.complete_info()["done"])
                 and pack.check(final, a.shell_abi, cpu_features=self.cpu_features) is None):
-            self.rep.progress(5, 100, "pack up to date")
+            self.rep.progress(5, 100, "jogo ja preparado (nada a refazer)")
         else:
             try:
                 part = pack.begin(packs, self.tid)
@@ -501,9 +547,9 @@ class Run:
             lib = os.path.join(part, pack.LIB)
             cc.link(self.objects, lib, self.tc, a.shell_lib, log=self.log)
             for i, (rel, objects, _) in enumerate(self.images):
-                self.rep.progress(5, 40 + 30 * i // max(1, len(self.images)), "linking %s" % rel)
+                self.rep.progress(5, 40 + 30 * i // max(1, len(self.images)), "ligando %s" % rel)
                 cc.link(objects, os.path.join(part, images[rel]), self.tc, a.shell_lib, log=self.log)
-            self.rep.progress(5, 70, "writing pack.json")
+            self.rep.progress(5, 70, "gravando os dados do pacote")
             meta = pack.make_meta(lib, self.tid, self.info.get("title", ""), self.xbe_sha, self.toolkit,
                                   "%s -O%s" % (self.tc.short_version(), a.opt), shell_abi=a.shell_abi,
                                   env_force=self.env_force, layers=self.layers,
@@ -524,6 +570,14 @@ class Run:
             if counts:
                 meta["analysis"] = counts
             # What this run cost (XBA-128): step times, compile peak RSS, sizes, the device's thermal samples.
+            meta["prepare_mode"] = self.mode
+            if self.complete_mode():
+                meta["complete"] = self.complete_info(counts)
+                print("[PREPARE] mode=complete images_total=%d built=%d failed=%d lazy=%d done=%s "
+                      "toolkit_migrated=%s" % (self.images_total, len(self.images),
+                                               len(self.images_failed), len(self.lazy_images),
+                                               meta["complete"]["done"], self.toolkit_migrated),
+                      flush=True)
             meta["prepare"] = metrics.summary(self.steps, self.compile_stats, self.sources, self.objects, self.jobs,
                                               a.opt, part, getattr(a, "device_log", None), self.tools_peak_kb)
             try:
@@ -531,7 +585,7 @@ class Run:
             except OSError as e:
                 raise cc.StepError("NO_SPACE" if e.errno == errno.ENOSPC else "PACK_FAILED", str(e))
             self.save_stamp(link=key)
-            self.rep.progress(5, 100, "pack %s, %d bytes" % (self.tid, meta["lib_size"]))
+            self.rep.progress(5, 100, "pacote %s, %d bytes" % (self.tid, meta["lib_size"]))
         cc.prune(os.path.join(self.work, "obj"), self.objects)
         for _, objects, work in self.images:
             cc.prune(os.path.join(work, "obj"), objects)

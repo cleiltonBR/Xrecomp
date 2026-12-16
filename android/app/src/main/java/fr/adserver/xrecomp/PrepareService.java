@@ -47,6 +47,8 @@ public class PrepareService extends Service {
     static final String EXTRA_BACKGROUND = "background";
     /** clang -O level for this Prepare (XBA-128); absent: OPT, or 1 with the quick first build on. */
     static final String EXTRA_OPT = "opt";
+    /** v19 preparation mode ("complete" default in the launcher, "quick" only by explicit choice). */
+    static final String EXTRA_MODE = "mode";
     static final String CHANNEL = "prepare";
     static final int NOTIF_ID = 41, NOTIF_DONE_ID = 42;
     /** A Prepare holds the CPU at most this long (the wake lock's timeout). */
@@ -180,8 +182,12 @@ public class PrepareService extends Service {
         String titleId = intent.getStringExtra(EXTRA_TITLE_ID);
         String title = intent.getStringExtra(EXTRA_TITLE);
         boolean background = intent.getBooleanExtra(EXTRA_BACKGROUND, false);
+        String mode = PrepareMode.norm(intent.getStringExtra(EXTRA_MODE));
+        boolean complete = PrepareMode.COMPLETE.equals(mode);
         int opt = intent.getIntExtra(EXTRA_OPT, 0);
-        if (opt <= 0)
+        if (complete)
+            opt = OPT;   // complete preparation is -O2 in the one run, never a quick first build
+        else if (opt <= 0)
             opt = !background && quickFirst(this) ? 1 : OPT;
         // startForegroundService() needs startForeground() even when nothing new starts.
         try {
@@ -221,15 +227,20 @@ public class PrepareService extends Service {
             return START_NOT_STICKY;
         }
         loadQueue();
-        if (busy) {
+        if (busy || (background && gameRunning())) {
+            // v19: a background Prepare never starts while a game runs; it waits in the queue
+            // (the deferred poll below starts it when the game ends).
             PrepareProtocol.Job j = new PrepareProtocol.Job(titleId, gameDir, title);
             j.background = background;
             j.opt = opt;
+            j.mode = mode;
             enqueue(j);
+            if (!busy)
+                deferPoll();
             return START_REDELIVER_INTENT;
         }
         titleName = title == null ? "" : title;
-        startJob(gameDir, titleId, background, opt, resumes);
+        startJob(gameDir, titleId, background, opt, resumes, mode);
         // XBA-128: if this process dies (low memory, the phantom process killer), Android starts the service again
         // with this intent; the stamps skip what was done (MAX_RESUMES times).
         return START_REDELIVER_INTENT;
@@ -280,6 +291,8 @@ public class PrepareService extends Service {
         s.startedAt = s.updatedAt = System.currentTimeMillis();
         s.log = logFile(this, j.titleId).getAbsolutePath();
         s.background = j.background;
+        s.mode = j.mode;
+        s.opt = j.opt;
         File f = statusFile(this, j.titleId);
         try {
             PrepareProtocol.writeStatus(f, s);
@@ -374,7 +387,7 @@ public class PrepareService extends Service {
         return new File(new File(filesDir(c), "work"), titleId);
     }
 
-    private void startJob(String gameDir, String titleId, boolean background, int opt, int resumes) {
+    private void startJob(String gameDir, String titleId, boolean background, int opt, int resumes, String mode) {
         int jobs = Toolchain.jobs(this);
         File filesDir = filesDir(this);
         PrepareRunner.CommandFactory[] factory = new PrepareRunner.CommandFactory[1];
@@ -403,6 +416,7 @@ public class PrepareService extends Service {
                 this::onStatus);
         runner.setBackground(background);
         runner.setOpt(opt);
+        runner.setMode(mode);
         runner.setResumes(resumes);
         PrepareMonitor.Probe probe = probeOverride != null ? probeOverride : PrepareMonitor.deviceProbe(this);
         monitor = new PrepareMonitor(workDir(this, titleId), jobs, background, probe);
@@ -420,6 +434,7 @@ public class PrepareService extends Service {
         worker = t;
         t.start();
         Log.i(TAG, "prepare: started for " + titleId + " (" + gameDir + "), " + jobs + " jobs, -O" + opt
+                   + ", mode=" + PrepareMode.norm(mode)
                    + (background ? ", in the background" : "") + (resumes > 0 ? ", resumed " + resumes : ""));
     }
 
@@ -549,6 +564,10 @@ public class PrepareService extends Service {
                 a.add(PrepareMonitor.logFile(work).getAbsolutePath());
                 a.add("--shell-abi");
                 a.add(String.valueOf(Pack.SHELL_ABI));
+                a.add("--prepare-mode");
+                a.add(runner.mode());
+                if (PrepareMode.COMPLETE.equals(runner.mode()))
+                    a.add("--all-images");   // complete: every image in this one run
                 return a;
             }
 
@@ -873,6 +892,49 @@ public class PrepareService extends Service {
         return out;
     }
 
+    /** A game (the main process, ShellActivity's) is running: background Prepares wait (v19). */
+    private boolean gameRunning() {
+        android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+        java.util.List<android.app.ActivityManager.RunningAppProcessInfo> procs =
+                am == null ? null : am.getRunningAppProcesses();
+        if (procs == null)
+            return false;
+        for (android.app.ActivityManager.RunningAppProcessInfo p : procs)
+            if (p.processName.equals(getPackageName()))
+                return true;
+        return false;
+    }
+
+    private boolean deferPolling;
+
+    /** While a background job waits for the game to end, check again every 30 s (v19). */
+    private void deferPoll() {
+        if (deferPolling)
+            return;
+        deferPolling = true;
+        new android.os.Handler(getMainLooper()).postDelayed(() -> {
+            deferPolling = false;
+            loadQueue();
+            if (jobOwned() || queue == null || queue.jobs.isEmpty()) {
+                if (!jobOwned() && (queue == null || queue.jobs.isEmpty()))
+                    stopSelf();
+                return;
+            }
+            if (gameRunning()) {
+                deferPoll();
+                return;
+            }
+            PrepareProtocol.Job next = queue.pop();
+            saveQueue();
+            Log.i(TAG, "prepare: deferred job starts now: " + next.titleId);
+            titleName = next.title;
+            lastNotifyId = "";
+            goForeground(notification(null));
+            startJob(next.gameDir, next.titleId, next.background,
+                     PrepareMode.COMPLETE.equals(next.mode) ? OPT : next.opt > 0 ? next.opt : OPT, 0, next.mode);
+        }, 30_000);
+    }
+
     private void onJobEnd(PrepareRunner done, PrepareProtocol.Status s) {
         if (current != done) {   // not this service's job any more: its end must not touch the one that runs
             Log.w(TAG, "prepare: the end of " + s.titleId + " came after another job started: ignored");
@@ -886,11 +948,13 @@ public class PrepareService extends Service {
         if (PrepareProtocol.DONE.equals(s.state))   // the game's journal: prepared (GameJournal)
             GameJournal.prepared(getFilesDir(), s.titleId, s.background, System.currentTimeMillis());
         // XBA-128, quick first: the -O1 pack is published; the -O2 rebuild follows in the background.
-        if (done != null && done.opt() == 1 && PrepareProtocol.DONE.equals(s.state) && quickFirst(this)) {
+        if (done != null && done.opt() == 1 && PrepareProtocol.DONE.equals(s.state) && quickFirst(this)
+            && !PrepareMode.COMPLETE.equals(done.mode())) {   // v19: no background rebuild after complete
             loadQueue();
             PrepareProtocol.Job o2 = new PrepareProtocol.Job(s.titleId, lastGameDir, titleName);
             o2.background = true;
             o2.opt = 2;
+            o2.mode = PrepareMode.QUICK;
             if (queue.add(o2)) {
                 saveQueue();
                 Log.i(TAG, "prepare: " + s.titleId + " built at -O1, the -O2 rebuild queued in the background");
@@ -913,13 +977,23 @@ public class PrepareService extends Service {
             else
                 ShaderWarmup.keepPending(this, s.titleId);
         }
+        if (next != null && next.background && gameRunning()) {
+            // v19: the queue does not pull a background job while a game runs; it stays queued
+            // and the deferred poll starts it when the game ends.
+            queue.pushFront(next);
+            saveQueue();
+            Log.i(TAG, "prepare: " + next.titleId + " deferred: a game is running");
+            deferPoll();
+            return;
+        }
         if (next != null) {
             saveQueue();
             Log.i(TAG, "prepare: next in the queue: " + next.titleId);
             titleName = next.title;
             lastNotifyId = "";
             goForeground(notification(null));
-            startJob(next.gameDir, next.titleId, next.background, next.opt > 0 ? next.opt : OPT, 0);
+            startJob(next.gameDir, next.titleId, next.background,
+                     PrepareMode.COMPLETE.equals(next.mode) ? OPT : next.opt > 0 ? next.opt : OPT, 0, next.mode);
             return;
         }
         stopForeground(STOP_FOREGROUND_REMOVE);
