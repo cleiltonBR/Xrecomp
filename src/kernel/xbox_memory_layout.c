@@ -27,6 +27,7 @@
 #include "guest_vmem.h"
 #include "kernel_missing.h"
 #include "nv2a_flip_hold.h"
+#include "nv2a_raw_backend.h" /* v26: host-alias verdict/probe (pure) */
 #include "guest_clock.h"     /* fast-forward (XBA-240) */
 #include "xbox_dev_state.h"  /* save states (XBA-248) */
 #include "platform/host_time.h"
@@ -184,6 +185,28 @@ static void *g_flash_memory = NULL;
  * twice. See the tiled aperture below for why that matters.
  */
 static HANDLE g_contig_mapping = NULL;
+/* v25: the contiguous window really is a view of g_contig_mapping
+ * (not the anonymous layout_commit_at fallback). Only then may a
+ * second host view alias its bytes (xbox_HostMemoryAliases). */
+static int g_contig_is_view = 0;
+/* v26: the layout is built (end of xbox_MemoryLayoutInit) and which
+ * build it is. The hakuX launch gates decide only once this is set --
+ * v25 read contig_is_view before init ran, refused the aliases, cached
+ * the refusal, and fell back for the whole session. The generation
+ * keys the alias cache so a shutdown/re-init never reuses views of a
+ * dead mapping. */
+static int g_layout_ready = 0;
+static unsigned g_layout_gen = 0;
+extern void nv2a_hakux_memory_ready(void) __attribute__((weak));
+/* v25: write-tracking invalidation for the hakuX host (weak: absent
+ * in builds without the transplant). why: 1 alloc, 2 claim, 3 free. */
+extern void nv2a_hakux_mem_invalidated(uint32_t pa, uint32_t len, int why)
+    __attribute__((weak));
+static void hakux_mem_invalidate(uint32_t pa, uint32_t len, int why)
+{
+    if (nv2a_hakux_mem_invalidated)
+        nv2a_hakux_mem_invalidated(pa, len, why);
+}
 
 /* Windows: one reservation for the whole guest address space.
  *
@@ -2399,6 +2422,14 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                         nv2a_pb_scan_report();
                     }
                 }
+                /* v30: a CAP_DRAW raw renderer copies dynamic vertex
+                 * buffers when its decoder reaches the draw, and GET
+                 * advancing licenses the guest to overwrite them.
+                 * Drain the decoder before publishing GET, restoring
+                 * the pusher+barrier invariant of the original hakuX
+                 * (no-op for observe / no raw back end). */
+                if (put != last_put)
+                    nv2a_raw_sync_point(NV2A_RAW_SYNC_GET);
                 /* Consumed, now that it has actually been executed. */
                 {
                     volatile uint32_t *get =
@@ -4196,6 +4227,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             ? layout_map_view(g_contig_mapping, XBOX_CONTIG_SIZE,
                               (LPVOID)contig_native)
             : NULL;
+        g_contig_is_view = g_contig_memory != NULL;
         if (!g_contig_memory)
             g_contig_memory = layout_commit_at((LPVOID)contig_native,
                                                XBOX_CONTIG_SIZE);
@@ -4641,6 +4673,14 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
     xbox_NicInit();
     xbox_WatchInit();
     fprintf(stderr, "xbox_MemoryLayoutInit: complete\n");
+    /* v26: guest memory exists now -- the deferred Vulkan (HakuX)
+     * launch decision runs here, before the title submits anything,
+     * against the real layout (aliases, regs aperture, contiguous
+     * window). Weak: builds without the transplant skip it. */
+    g_layout_ready = 1;
+    g_layout_gen++;
+    if (nv2a_hakux_memory_ready)
+        nv2a_hakux_memory_ready();
     return TRUE;
 }
 
@@ -4691,6 +4731,7 @@ int xbox_GuestWindowHeld(void)
 
 void xbox_MemoryLayoutShutdown(void)
 {
+    g_layout_ready = 0;             /* v26: no gate decides on a dying layout */
     xbox_SmcReset();                /* no code page left read-only (XBA-118) */
     /* The ack thread first: every tick writes the NV2A aperture and guest RAM
      * (KeTickCount), so nothing it touches may go before it has stopped. It
@@ -4757,11 +4798,16 @@ void xbox_MemoryLayoutShutdown(void)
         g_contig_memory = NULL;
     }
 #if defined(_WIN32)
-    if (g_contig_mapping) {
+    if (g_contig_mapping)
         CloseHandle(g_contig_mapping);
-        g_contig_mapping = NULL;
-    }
 #endif
+    /* v26: never let a later init (or an alias query) read the previous
+     * layout's flags -- contig_is_view staying 1 (or a stale mapping
+     * handle) after shutdown is the same class of lie as v25's 0. */
+    g_contig_mapping = NULL;
+    g_contig_is_view = 0;
+    g_layout_ready = 0;
+    g_layout_gen++;
     if (g_mcpx_memory) {
         xbox_NicShutdown();
         ac97_disarm_write_trap();
@@ -5885,9 +5931,11 @@ uint32_t xbox_ContiguousAllocEx(uint32_t size, uint32_t alignment,
     }
     contig_unlock();
 
-    if (result)
+    if (result) {
         memset((void *)((uintptr_t)result + g_memory_offset), 0,
                (size_t)n * CONTIG_PAGE);
+        hakux_mem_invalidate(result - XBOX_CONTIG_BASE, n * CONTIG_PAGE, 1);
+    }
     return result;
 }
 
@@ -5923,6 +5971,7 @@ void xbox_ContiguousClaim(uint32_t va, uint32_t size)
         contig_report("claim", XBOX_CONTIG_BASE + q * CONTIG_PAGE, run);
     }
     contig_unlock();
+    hakux_mem_invalidate(va - XBOX_CONTIG_BASE, size, 2);
 }
 
 /* RECOMP_CONTIG_RECLAIM: MmFreeContiguousMemory gives the block back. On
@@ -5980,6 +6029,7 @@ int xbox_ContiguousFree(uint32_t va)
     g_contig_released++;
     contig_report("free", va, n);
     contig_unlock();
+    hakux_mem_invalidate(first * CONTIG_PAGE, n * CONTIG_PAGE, 3);
     return 1;
 }
 
@@ -6016,6 +6066,89 @@ uint32_t xbox_ContiguousBlockSize(uint32_t va)
 uint32_t xbox_ContiguousAllocatedBytes(void)
 {
     return g_contig_high;
+}
+
+/* v26: 1 = both host views created AND probed to alias the guest
+ * bytes; 0 = a built layout that genuinely cannot alias (refuse to
+ * draw); -1 = layout not built yet (NOT a refusal: v25 treated this
+ * as one, cached it, and fell back all session -- the caller now
+ * defers its decision instead). Only success is cached, keyed by the
+ * layout generation; a refusal is re-evaluated on the next call. */
+int xbox_HostMemoryAliases(void **ram_host, void **contig_host)
+{
+    static void *s_ram_host, *s_contig_host;
+    static unsigned s_gen;
+    int verdict;
+    if (ram_host) *ram_host = NULL;
+    if (contig_host) *contig_host = NULL;
+    if (s_ram_host && s_contig_host && s_gen == g_layout_gen
+            && g_layout_ready) {
+        if (ram_host) *ram_host = s_ram_host;
+        if (contig_host) *contig_host = s_contig_host;
+        return 1;
+    }
+    verdict = nv2a_raw_alias_verdict(g_layout_ready, g_xbox_total_ram,
+                                     g_mapping_handle != NULL,
+                                     g_memory_size,
+                                     g_contig_mapping != NULL,
+                                     g_contig_is_view);
+    if (verdict == NV2A_RAW_ALIAS_NOT_READY) {
+        fprintf(stderr, "  [GPUHAKUX] host memory aliases: NOT READY"
+                        " (layout not built yet; total_ram=%zu"
+                        " contig_is_view=%d) -- decision deferred,"
+                        " not refused\n",
+                g_xbox_total_ram, g_contig_is_view);
+        return -1;
+    }
+    if (verdict == NV2A_RAW_ALIAS_OK) {
+        void *ram = MapViewOfFile(g_mapping_handle, FILE_MAP_ALL_ACCESS,
+                                  0, 0, XBOX_TOTAL_RAM);
+        void *contig = MapViewOfFile(g_contig_mapping,
+                                     FILE_MAP_ALL_ACCESS, 0, 0,
+                                     XBOX_CONTIG_SIZE);
+        /* Prove identity, both storages, before anyone reads through
+         * them: guest word vs host-view word at PA 0x1000, restored.
+         * Pre-title, on the deciding thread. */
+        int ram_probe = ram && g_memory_base
+            && nv2a_raw_alias_probe(
+                   (volatile uint32_t *)((char *)g_memory_base + 0x1000),
+                   (volatile uint32_t *)((char *)ram + 0x1000));
+        int contig_probe = contig && g_contig_memory
+            && g_contig_memory == (void *)(uintptr_t)
+                   (XBOX_CONTIG_BASE + g_memory_offset)
+            && nv2a_raw_alias_probe(
+                   (volatile uint32_t *)((char *)g_contig_memory + 0x1000),
+                   (volatile uint32_t *)((char *)contig + 0x1000));
+        if (ram && contig && ram_probe && contig_probe) {
+            s_ram_host = ram;
+            s_contig_host = contig;
+            s_gen = g_layout_gen;
+            fprintf(stderr, "  [GPUHAKUX] host memory aliases: ram+contig"
+                            " views created, alias probe ram=ok contig=ok"
+                            " (total_ram=%zu contig_is_view=%d gen=%u)\n",
+                    g_xbox_total_ram, g_contig_is_view, g_layout_gen);
+            if (ram_host) *ram_host = ram;
+            if (contig_host) *contig_host = contig;
+            return 1;
+        }
+        fprintf(stderr, "  [GPUHAKUX] host memory aliases: REFUSED"
+                        " (view ram=%p contig=%p probe ram=%d contig=%d;"
+                        " total_ram=%zu contig_is_view=%d) -- drawing"
+                        " would read wrong bytes\n",
+                ram, contig, ram_probe, contig_probe,
+                g_xbox_total_ram, g_contig_is_view);
+        if (ram) UnmapViewOfFile(ram);
+        if (contig) UnmapViewOfFile(contig);
+        return 0;
+    }
+    fprintf(stderr, "  [GPUHAKUX] host memory aliases: REFUSED"
+                    " (total_ram=%zu memory_size=%zu ram_mapping=%d"
+                    " contig_mapping=%d contig_is_view=%d) -- built"
+                    " layout cannot alias; drawing would read wrong"
+                    " bytes\n",
+            g_xbox_total_ram, g_memory_size, g_mapping_handle != NULL,
+            g_contig_mapping != NULL, g_contig_is_view);
+    return 0;
 }
 
 /* The in-use map, one byte per 4 KB page of the window: for a device model

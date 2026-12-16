@@ -107,6 +107,7 @@ static struct {
     uint32_t rt_creates, relayouts, rt_direct, rt_copies, rt_grows, shadow_binds;
     uint32_t seeds, seeds_skipped, invalidates;
     uint32_t bump_draws;            /* batches with a bump-env stage */
+    uint32_t blend_add, blend_alpha, alpha_test;  /* v21 flash hunt */
     uint32_t target_switches;       /* draw/clear framebuffer changes (bind_target) */
     uint32_t frames;                /* flips since the line was last printed */
     uint32_t cache_loads;           /* programs from the binary cache */
@@ -782,7 +783,9 @@ typedef struct {
     uint32_t sig, count, tris;
     char desc[400];
 } GlSig;
-static int s_sig_on;
+static int s_sig_on;          /* collecting signatures this frame */
+static int s_sig_always;      /* batch log / skip list / KEEP: every frame */
+static int s_sig_oneshot;     /* v22 capture: one armed frame, then dump */
 static const char *s_sigdump, *s_sigskip;
 static GlSig *s_sig;
 static uint32_t s_nsig, s_skip[64], s_nskip;
@@ -826,8 +829,14 @@ static void sig_init(void)
     }
     if (!s_sig && (s_sigdump || s_sigskip || s_blog))
         s_sig = (GlSig *)calloc(NV_GL_MAX_SIG, sizeof *s_sig);
-    s_sig_on = s_sig != NULL;
-    if (s_sig_on)
+    /* v22: a plain SIGDUMP flag path (the app always sets one now, for
+     * Settings > Advanced > "Capturar estado da GPU") collects nothing
+     * until the flag file appears -- hashing every batch every frame
+     * would tax the very gameplay being compared. The batch log, the
+     * skip list and KEEP still collect every frame, as before. */
+    s_sig_always = s_sig && (s_blog || s_sigskip || s_sigkeep);
+    s_sig_on = s_sig_always;
+    if (s_sig)
         fprintf(stderr, "  [GPUGL] batch signatures: dump when %s exists%s, skip list %s\n",
                 s_sigdump ? s_sigdump : "(none)", s_sigdump && s_sigkeep ? " (every frame)" : "",
                 s_sigskip ? s_sigskip : "(none)");
@@ -989,10 +998,11 @@ static int sig_batch(const Nv2aSurface *s, const Nv2aBatch *b, const uint32_t ki
         for (st = 0; st < 4; st++) {
             const Nv2aTexStage *t = &ps->stage[st];
             if (t->valid || ((ps->rc.stage_program >> (st * 5)) & 31))
-                SIG_PUT(" t%u[m%u f%02X k%u %ux%u @%08X a%u/%u flt%X]", st,
+                SIG_PUT(" t%u[m%u f%02X k%u %ux%u @%08X a%u/%u flt%X bd%u/%08X c0%X]", st,
                         (ps->rc.stage_program >> (st * 5)) & 31, t->tex.color, kind[st],
                         t->tex.width, t->tex.height, t->tex.offset, t->tex.addr_u,
-                        t->tex.addr_v, t->tex.filter >> 16);
+                        t->tex.addr_v, t->tex.filter >> 16, t->tex.border_color,
+                        t->tex.border, t->tex.control0);
         }
         SIG_PUT(" | bl %u %X/%X eq %X at %u/%X ref %u z %u/%X w%u cm %08X st %u"
                 " | rc n%u fin %08X %08X fog %08X shf %u zeta %08X",
@@ -1013,13 +1023,19 @@ static int sig_batch(const Nv2aSurface *s, const Nv2aBatch *b, const uint32_t ki
     return 0;
 }
 
-/* At the flip: dump the frame's table if asked, start the next one. */
+/* At the flip: dump the frame's table if asked, start the next one.
+ * v22 one-shot capture: the flag file arms collection of the NEXT frame
+ * (dumped at its flip, to stderr and appended to RECOMP_GPU_CAPTURE_FILE,
+ * which the diagnostic ZIP carries), mirroring nv2a_vk.c capture_flip so
+ * the two back ends compare scene by scene. KEEP/blog/skip keep the old
+ * every-frame behaviour. */
 static void sig_flip(void)
 {
-    FILE *f;
+    FILE *f, *out = NULL;
     uint32_t i;
+    int dump = 0;
 
-    if (!s_sig_on)
+    if (!s_sig)
         return;
     if (s_blog) {
         if (s_blog_active)
@@ -1031,23 +1047,48 @@ static void sig_flip(void)
         }
         s_blog_n = 0;
     }
-    if (s_sigdump && (f = fopen(s_sigdump, "rb")) != NULL) {
+    if (s_sig_oneshot) {
+        dump = 1;
+        s_sig_oneshot = 0;
+        s_sig_on = s_sig_always;
+    } else if (s_sigdump && (f = fopen(s_sigdump, "rb")) != NULL) {
         fclose(f);
-        if (!s_sigkeep)
+        if (s_sigkeep) {
+            dump = 1;                 /* collected every frame, as before */
+        } else {
             remove(s_sigdump);
-        fprintf(stderr, "[GPUSIG] frame %u: %u signatures, %u target runs\n",
-                s_frame, s_nsig, s_nseq);
-        fprintf(stderr, "[GPUSEQ]");
-        for (i = 0; i < s_nseq; i++)
-            fprintf(stderr, " %08X(%ux%u)x%u", s_seq[i].va, s_seq[i].wh & 0xFFFF,
-                    s_seq[i].wh >> 16, s_seq[i].n);
-        fprintf(stderr, "\n");
-        for (i = 0; i < s_nsig; i++)
-            fprintf(stderr, "[GPUSIG] %08X n %u tris %u : %s\n", s_sig[i].sig,
-                    s_sig[i].count, s_sig[i].tris, s_sig[i].desc);
+            s_nsig = 0;
+            s_nseq = 0;
+            s_sig_oneshot = 1;
+            s_sig_on = 1;
+            fprintf(stderr, "  [GPUSIG] api=OpenGL capture armed:"
+                            " collecting the next frame\n");
+        }
     }
-    s_nsig = 0;
-    s_nseq = 0;
+    if (dump) {
+        const char *path = getenv("RECOMP_GPU_CAPTURE_FILE");
+        if (path && *path)
+            out = fopen(path, "a");
+#define GL_SIG_LINE(...) do { fprintf(stderr, __VA_ARGS__);                   \
+        if (out) fprintf(out, __VA_ARGS__); } while (0)
+        GL_SIG_LINE("[GPUSIG] api=OpenGL frame %u: %u signatures,"
+                    " %u target runs\n", s_frame, s_nsig, s_nseq);
+        GL_SIG_LINE("[GPUSEQ] api=OpenGL");
+        for (i = 0; i < s_nseq; i++)
+            GL_SIG_LINE(" %08X(%ux%u)x%u", s_seq[i].va,
+                        s_seq[i].wh & 0xFFFF, s_seq[i].wh >> 16, s_seq[i].n);
+        GL_SIG_LINE("\n");
+        for (i = 0; i < s_nsig; i++)
+            GL_SIG_LINE("[GPUSIG] %08X n %u tris %u : %s\n", s_sig[i].sig,
+                        s_sig[i].count, s_sig[i].tris, s_sig[i].desc);
+#undef GL_SIG_LINE
+        if (out)
+            fclose(out);
+    }
+    if (!s_sig_oneshot) {
+        s_nsig = 0;
+        s_nseq = 0;
+    }
     if (s_sigskip && (s_frame & 15) == 0) {
         s_nskip = 0;
         if ((f = fopen(s_sigskip, "r")) != NULL) {
@@ -5025,6 +5066,12 @@ static void gl_draw(const Nv2aSurface *s, const Nv2aBatch *b)
     key.point_sprite = b->prim == NV2A_PRIM_POINTS && b->point_sprite;
     if (key.bump_src[1] | key.bump_src[2] | key.bump_src[3])
         s_st.bump_draws++;
+    if (rs->blend_enable && rs->blend_dst == 1)
+        s_st.blend_add++;
+    if (rs->blend_enable && rs->blend_src == 0x302)
+        s_st.blend_alpha++;
+    if (rs->alpha_test_enable)
+        s_st.alpha_test++;
     p = prog_get(&key, NULL);
     if (!p)
         return;
@@ -5534,6 +5581,12 @@ static int gl_draw_program(const Nv2aSurface *s, const Nv2aBatch *b)
     key.point_sprite = b->prim == NV2A_PRIM_POINTS && b->point_sprite;
     if (key.bump_src[1] | key.bump_src[2] | key.bump_src[3])
         s_st.bump_draws++;
+    if (rs->blend_enable && rs->blend_dst == 1)
+        s_st.blend_add++;
+    if (rs->blend_enable && rs->blend_src == 0x302)
+        s_st.blend_alpha++;
+    if (rs->alpha_test_enable)
+        s_st.alpha_test++;
     p = prog_get(&key, vsh);
     if (!p || !p->cloc)
         return 0;
@@ -6408,6 +6461,15 @@ static int gl_present(const Nv2aPresentSurface *now, int sync, Nv2aPresentSurfac
     return 1;
 }
 
+static uint64_t gl_now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+static uint64_t s_gl_window_start_us;
+static uint32_t s_gl_last_log_ms;
+
 static void gl_flip(void)
 {
     if (s_init > 0)
@@ -6417,9 +6479,20 @@ static void gl_flip(void)
     sig_flip();
     s_frame++;
     s_st.frames++;
+    if (!s_gl_window_start_us)
+        s_gl_window_start_us = gl_now_us();
     if (s_init > 0)
         pc_warm();
-    if (s_init > 0 && (s_verbose ? s_frame % 60 == 0 : s_frame % 600 == 0)) {
+    /* v22: the same time arm as the Vulkan heartbeat (600 frames, or
+     * 60+ frames after 10 s): at gameplay fps in single digits 600
+     * frames outlasts a short device test and the GL side logged
+     * nothing to compare against [GPUVK] perf. */
+    if (s_init > 0 && (s_verbose ? s_st.frames >= 60
+                       : s_st.frames >= 600
+                             || (s_st.frames >= 60
+                                 && (uint32_t)(gl_now_us() / 1000)
+                                        - s_gl_last_log_ms >= 10000))) {
+        s_gl_last_log_ms = (uint32_t)(gl_now_us() / 1000);
         int i, nrt = 0, nprog = 0;
         for (i = 0; i < NV_GL_MAX_RT; i++)
             nrt += s_rt[i].tex != 0;
@@ -6434,7 +6507,7 @@ static void gl_flip(void)
                         " run %u/%u),"
                         " %.1f target switches/frame, %.0f uniform calls/frame (%.0f left out),"
                         " %.0f KB hashed/frame (textures %.0f, vertices and indices %.0f,"
-                        " other %.0f)\n",
+                        " other %.0f), blend_add %u blend_src_alpha %u alpha_test %u\n",
                 s_frame, s_st.draws, s_st.vsh_draws, s_st.vsh_kb, s_st.ffp_kb, s_st.tris,
                 s_st.clears, s_st.readbacks, s_st.rt_creates, s_st.relayouts, s_st.rt_grows,
                 s_st.rt_direct, s_st.rt_copies, s_st.shadow_binds, s_st.bump_draws, s_st.seeds,
@@ -6448,7 +6521,8 @@ static void gl_flip(void)
                                   / 1024.0 / s_st.frames : 0.0,
                 s_st.frames ? (double)s_st.hash_tex_b / 1024.0 / s_st.frames : 0.0,
                 s_st.frames ? (double)s_st.hash_vtx_b / 1024.0 / s_st.frames : 0.0,
-                s_st.frames ? (double)s_st.hash_other_b / 1024.0 / s_st.frames : 0.0);
+                s_st.frames ? (double)s_st.hash_other_b / 1024.0 / s_st.frames : 0.0,
+                s_st.blend_add, s_st.blend_alpha, s_st.alpha_test);
         if (s_vbo_on && s_st.frames)
             fprintf(stderr, "  [GPUGL] vertex buffers: %.0f raw batches/frame,"
                             " %.1f KB/frame uploaded (%.1f new, %.1f changed buffers/frame),"
@@ -6489,6 +6563,20 @@ static void gl_flip(void)
                     s_zst.frames, s_zst.w, s_zst.h,
                     s_zst.frames ? (double)s_zst.ns / 1e6 / (double)s_zst.frames : 0.0,
                     s_zst.readbacks, s_zst.timeouts);
+        fprintf(stderr, "  [GPUGL] perf2 wall_ms=%llu frames=%u draws=%u"
+                        " tris=%u clears=%u readbacks=%u rt_direct=%u"
+                        " rt_copies=%u uploads=%u upload_kb=%u"
+                        " target_switches=%u blend_add=%u"
+                        " blend_src_alpha=%u alpha_test=%u"
+                        " shadow_binds=%u (last window)\n",
+                (unsigned long long)((gl_now_us() - s_gl_window_start_us)
+                                     / 1000),
+                s_st.frames, s_st.draws, s_st.tris, s_st.clears,
+                s_st.readbacks, s_st.rt_direct, s_st.rt_copies,
+                s_st.uploads, s_st.upload_kb, s_st.target_switches,
+                s_st.blend_add, s_st.blend_alpha, s_st.alpha_test,
+                s_st.shadow_binds);
+        s_gl_window_start_us = gl_now_us();
         memset(&s_st, 0, sizeof s_st);
         memset(&s_hst, 0, sizeof s_hst);
         memset(&s_zst, 0, sizeof s_zst);
@@ -6554,7 +6642,7 @@ static void unregister_self(void)
  * the rewrite -- either way GL must not claim the run. */
 static int gpu_is_vulkan(const char *e)
 {
-    char buf[16];
+    char buf[24];
     size_t i, n;
 
     if (!e)
@@ -6565,7 +6653,8 @@ static int gpu_is_vulkan(const char *e)
     for (i = 0; i < n; i++)
         buf[i] = (char)tolower((unsigned char)e[i]);
     buf[n] = 0;
-    return strcmp(buf, "vulkan") == 0 || strcmp(buf, "vk") == 0;
+    return strcmp(buf, "vulkan") == 0 || strcmp(buf, "vk") == 0
+        || strcmp(buf, "vulkan-hakux") == 0;
 }
 
 /* RECOMP_GPU as set (NULL: not set) -> whether the GL back end draws. Not

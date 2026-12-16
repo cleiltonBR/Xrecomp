@@ -55,6 +55,7 @@
 #include "nv2a_vsh_interp.h"
 #include "nv2a_combiner.h"
 #include "nv2a_backend.h"
+#include "nv2a_raw_backend.h" /* v23: raw flip/state forwarding */
 #include "nv2a_coverage.h"     /* what is not drawn, by name (XBA-120) */
 #include "xbox_dev_state.h"   /* save states (XBA-248) */
 #if defined(_WIN32)
@@ -155,6 +156,14 @@ static uint32_t dma_resolve(uint32_t offset)
     if ((uint64_t)offset < XBOX_CONTIG_SIZE)
         return XBOX_CONTIG_BASE + offset;
     return offset;                         /* nothing better to offer */
+}
+
+/* dma_resolve for the hakuX host resolver (v25): the same literal
+ * semantics, so the transplanted renderer reads the storage the
+ * executor would. Returns a guest VA (RAM or contiguous window). */
+uint32_t nv2a_dma_resolve_va(uint32_t offset)
+{
+    return dma_resolve(offset);
 }
 
 static int surface_write_refused(uint32_t base, uint32_t bytes, const char *what)
@@ -805,6 +814,12 @@ static int s_dump_at_flip;
 static int (*s_backend_present)(const Nv2aPresentSurface *now, int sync,
                                 Nv2aPresentSurface *ready);
 
+/* v25: dispatch the executor suppressed because the raw (hakuX) back
+ * end draws -- counted, so the report proves suppression happened and
+ * how much of the stream it covered. */
+static uint64_t s_raw_suppressed_draws, s_raw_suppressed_clears,
+                s_raw_suppressed_words;
+
 /* What the screen shows when it is not the surface: the video overlay's
  * picture while one is up (nv2a_pb_exec_set_screen_dump). */
 static int (*volatile s_screen_dump)(const char *path);
@@ -831,7 +846,7 @@ static void dump_surface_bmp(void)
     /* 16-bit pixels as the presenter reads them (FLIP_STALL): the surface's
      * own format from a back end with a present hook, else R5G6B5. */
     uint32_t cfmt = (drawn ? s_gpu.drawn_format : s_gpu.format) & 0xF;
-    int x555 = s_backend_present && (cfmt == 0x1 || cfmt == 0x2);
+    int x555 = (s_backend_present || nv2a_raw_draws()) && (cfmt == 0x1 || cfmt == 0x2);
     uint32_t row_bytes, pad, filesz;
     uint8_t hdr[54];
     FILE *f;
@@ -938,9 +953,16 @@ static void surface_apply_clip(void)
 static const Nv2aBackend *s_backend;
 static void (*s_backend_present_sync)(void);
 
+static int backend_draws(void);
+
 void nv2a_backend_register_with_present_sync(const Nv2aBackend *backend,
                                              void (*present_sync)(void))
 {
+    if (backend && backend->draw && nv2a_raw_draws()) {
+        fprintf(stderr, "  [GPUHAKUX] late back end refused: the raw"
+                        " back end draws (exclusive)\n");
+        return;
+    }
     s_backend = backend;
     s_backend_present_sync = backend ? present_sync : NULL;
     s_backend_present = NULL;
@@ -951,6 +973,11 @@ void nv2a_backend_register_with_present(const Nv2aBackend *backend,
                                                        int sync,
                                                        Nv2aPresentSurface *ready))
 {
+    if (backend && backend->draw && nv2a_raw_draws()) {
+        fprintf(stderr, "  [GPUHAKUX] late back end refused: the raw"
+                        " back end draws (exclusive)\n");
+        return;
+    }
     s_backend = backend;
     s_backend_present_sync = NULL;
     s_backend_present = backend ? present : NULL;
@@ -966,9 +993,22 @@ static int backend_draws(void)
     return s_backend && s_backend->draw;
 }
 
-int nv2a_pb_exec_backend_draws(void)
+/* The late back end alone, for the raw registry's exclusivity check. */
+int nv2a_pb_exec_late_draws(void)
 {
     return backend_draws();
+}
+
+/* A GPU draws (late or raw): fps cap, CPU zbuf, thread placement and
+ * the report use this; late-only caps/flush keep backend_draws(). */
+static int gpu_draws(void)
+{
+    return backend_draws() || nv2a_raw_draws();
+}
+
+int nv2a_pb_exec_backend_draws(void)
+{
+    return gpu_draws();
 }
 
 /* Is there colour memory to draw into? Not at colour offset 0 (a depth-only
@@ -1184,6 +1224,7 @@ void nv2a_pb_exec_idle(void)
     const ZpPending *e;
     uint64_t t0, now;
 
+    nv2a_raw_idle();        /* v25: raw display requests (coalesced) */
     if (!s_zp_count) {
         stuck = 0;
         return;
@@ -1496,6 +1537,12 @@ static void surface_swizzle_update(void)
 static void clear_surface(uint32_t param)
 {
     uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
+    if (nv2a_raw_draws()) {   /* v25: the raw renderer clears */
+        s_gpu.clears++;
+        s_raw_suppressed_clears++;
+        note_drawn();
+        return;
+    }
     uint32_t bpp = surface_bpp();
     uint32_t y, x;
 
@@ -3876,7 +3923,10 @@ static float *zbuf_current(int create)
 
 static void zbuf_clear(void)
 {
-    float *z = zbuf_current(1), v = zclear_value();
+    float *z, v;
+    if (nv2a_raw_draws())   /* v25: depth lives in the raw renderer */
+        return;
+    z = zbuf_current(1); v = zclear_value();
     size_t k;
     if (z)
         for (k = 0; k < (size_t)NV_ZBUF_W * NV_ZBUF_H; k++)
@@ -4824,7 +4874,7 @@ static int raster_pool_size(void)
          * sizes the pool and the workers inherit it. Not while a back end
          * draws: the pool then only transforms vertices, and its threads stay
          * off the guest's core with the executor. */
-        if (!backend_draws() && recomp_host_cpus_avoid_undo())
+        if (!gpu_draws() && recomp_host_cpus_avoid_undo())
             fprintf(stderr, "  [GPU] executor back on every core for the CPU rasteriser's pool\n");
         n = e ? atoi(e) : raster_pool_default();
         if (n < 1) n = 1;
@@ -6580,6 +6630,11 @@ static void draw_primitive(void)
         fprintf(stderr, "  [GPU] draw #%u\n", s_gpu.draws);
     s_gpu.verts += s_gpu.idx_count;
     s_frame_tris += prim_triangles(s_gpu.prim, s_gpu.idx_count);
+    if (nv2a_raw_draws()) {   /* v25: counted, not rasterised here */
+        s_raw_suppressed_draws++;
+        note_drawn();
+        return;
+    }
 
     /* How many batches carry coordinates at all, and what range they span.
      * A pipeline that decodes perfectly and draws nothing is indistinguishable
@@ -6760,6 +6815,16 @@ static void draw_primitive(void)
 static void draw_inline_array(void)
 {
     VertexAttr saved[NV_VERTEX_ATTRS];
+    if (nv2a_raw_draws()) {
+        if (s_gpu.prim && s_gpu.inline_count) {
+            s_gpu.draws++;
+            s_raw_suppressed_draws++;
+            s_raw_suppressed_words += s_gpu.inline_count;
+            note_drawn();
+        }
+        s_gpu.idx_count = 0;
+        return;
+    }
     uint32_t off = 0, a, i, vsize, count;
 
     memcpy(saved, s_gpu.attr, sizeof saved);
@@ -6822,6 +6887,16 @@ static void draw_immediate(void)
 
     if (s_gpu.imm_count < 3)
         return;
+    if (nv2a_raw_draws()) {
+        s_gpu.draws++;
+        s_gpu.verts += s_gpu.imm_count;
+        s_frame_tris += prim_triangles(s_gpu.prim, s_gpu.imm_count);
+        s_raw_suppressed_draws++;
+        note_drawn();
+        s_gpu.idx_count = 0;
+        s_gpu.inline_count = 0;
+        return;
+    }
 
     memcpy(saved, s_gpu.attr, sizeof saved);
     memset(s_gpu.attr, 0, sizeof s_gpu.attr);
@@ -6858,6 +6933,11 @@ static void imm_emit_vertex(void)
 {
     uint32_t at = s_gpu.imm_count * IMM_VERTEX_DWORDS;
 
+    if (nv2a_raw_draws()) {   /* v25: count vertices, store nothing */
+        if (s_gpu.prim)
+            s_gpu.imm_count++;
+        return;
+    }
     if (!s_gpu.prim || at + IMM_VERTEX_DWORDS > NV_MAX_INLINE)
         return;
     memcpy(&s_gpu.inline_buf[at], s_gpu.imm_attr, sizeof s_gpu.imm_attr);
@@ -7419,7 +7499,7 @@ static void flip_cap_book(void)
     if (pacing_auto())
         cap = pacing_cap_at_flip();
     else
-        cap = backend_draws() ? gpu_fps_cap() : 0;
+        cap = gpu_draws() ? gpu_fps_cap() : 0;
     if (cap <= 0) {
         s_cap_next_ns = s_cap_due_ns = 0;
         return;
@@ -7605,7 +7685,7 @@ static void flip_cap_report(void)
                     __atomic_load_n(&s_disp_lat, __ATOMIC_RELAXED) / 1e6, s_align.snaps);
         else
             fprintf(stderr, "[GPU] pacing display phase: %s\n", frame_pacing_align_state(&s_align));
-    } else if (!backend_draws() || gpu_fps_cap() <= 0)
+    } else if (!gpu_draws() || gpu_fps_cap() <= 0)
         return;
     fprintf(stderr, "[GPU] frame cap %d: waits %u slept %.1f ms, woke %.2f ms"
             " late avg (%.2f max), frames over a period (not held) %u\n",
@@ -7668,6 +7748,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 
         s_sem_last = param;
         s_sem_seen = 1;
+        nv2a_raw_sync_point(NV2A_RAW_SYNC_SEMAPHORE);   /* v25 fence drain */
         SEM_FENCE();
         va = s_sem_va;
         if (va) {
@@ -7880,6 +7961,19 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         uint32_t at = dma_resolve(param & 0x00FFFFFFu);
         uint64_t stamp = (uint64_t)s_gpu.reports++ * 1000u;
         int mode = zpass_mode();
+        if (nv2a_raw_draws()) {
+            /* v25: no zpass bridge to the raw renderer yet -- drain it,
+             * then answer ALWAYS (logged once), never a silent 0. */
+            static int said;
+            nv2a_raw_sync_point(NV2A_RAW_SYNC_REPORT);
+            if (!said) {
+                said = 1;
+                fprintf(stderr, "  [GPUHAKUX] zpass=ALWAYS under the raw"
+                                " renderer (no bridge yet); reports drain"
+                                " the decoder first\n");
+            }
+            mode = ZPASS_ALWAYS;
+        }
         if (mode == ZPASS_DEFER || mode == ZPASS_LAZY) {
             zpass_queue(at, s_gpu.zpass_count, stamp);
             break;
@@ -7910,7 +8004,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     {
         uint64_t r0 = xbox_HostNowNs();
         clear_surface(param);
-        if ((param & 0x01) && !backend_draws())   /* Z, on the CPU path */
+        if ((param & 0x01) && !gpu_draws())   /* Z, on the CPU path */
             zbuf_clear();
         s_render_ns += xbox_HostNowNs() - r0;
         break;
@@ -7940,8 +8034,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 
     case NV097_INLINE_ARRAY:
         /* Vertex data, not a pointer to it. Buffered rather than decoded here
-         * because the format is only fully known at END. */
-        if (s_gpu.prim && s_gpu.inline_count < NV_MAX_INLINE)
+         * because the format is only fully known at END. Under the raw
+         * renderer (v25) only counted: the tap already carried the words. */
+        if (nv2a_raw_draws()) {
+            if (s_gpu.prim)
+                s_gpu.inline_count++;
+        } else if (s_gpu.prim && s_gpu.inline_count < NV_MAX_INLINE)
             s_gpu.inline_buf[s_gpu.inline_count++] = param;
         break;
 
@@ -7960,6 +8058,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 
         if (!s_gpu.prim)
             break;
+        if (nv2a_raw_draws()) {
+            s_gpu.idx_count += count;
+            if (s_gpu.idx_count > (1u << 20))
+                s_gpu.idx_count = 1u << 20;
+            break;
+        }
         for (i = 0; i < count && s_gpu.idx_count < NV_MAX_INDICES; i++)
             s_gpu.idx[s_gpu.idx_count++] = start + i;
         break;
@@ -7967,14 +8071,20 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 
     case NV097_ARRAY_ELEMENT16:
         /* Two 16-bit indices per parameter word. */
-        if (s_gpu.prim && s_gpu.idx_count + 2 <= NV_MAX_INDICES) {
+        if (nv2a_raw_draws()) {
+            if (s_gpu.prim && s_gpu.idx_count < (1u << 20))
+                s_gpu.idx_count += 2;
+        } else if (s_gpu.prim && s_gpu.idx_count + 2 <= NV_MAX_INDICES) {
             s_gpu.idx[s_gpu.idx_count++] = (uint16_t)(param & 0xFFFF);
             s_gpu.idx[s_gpu.idx_count++] = (uint16_t)(param >> 16);
         }
         break;
 
     case 0x1808:                            /* ARRAY_ELEMENT32: one index */
-        if (s_gpu.prim && s_gpu.idx_count < NV_MAX_INDICES)
+        if (nv2a_raw_draws()) {
+            if (s_gpu.prim && s_gpu.idx_count < (1u << 20))
+                s_gpu.idx_count++;
+        } else if (s_gpu.prim && s_gpu.idx_count < NV_MAX_INDICES)
             s_gpu.idx[s_gpu.idx_count++] = param;
         break;
     case NV097_NO_OPERATION:
@@ -8113,6 +8223,18 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             ready = now;
             if (!show) {
                 have = 0;
+            } else if (nv2a_raw_draws()) {
+                /* v25: the raw renderer's present (display readback ->
+                 * host_px, or guest pixels when sync). Called even with
+                 * a weak done/pitch so no_front/no_pend are counted and
+                 * logged there, never a silent black frame. */
+                uint64_t r0 = xbox_HostNowNs();
+                int sync = s_flip_dumping || s_dump_at_flip;
+                have = nv2a_raw_present(&now, sync, &ready)
+                    && (ready.host_px || ready.va);
+                if (sync && have && ready.host_px)
+                    have = 0;   /* contract: sync pixels are in guest RAM */
+                s_render_ns += xbox_HostNowNs() - r0;
             } else if (s_backend_present) {
                 /* The back end brings the presented surface (and only that)
                  * into guest memory; without a dump it may hand back an
@@ -8157,14 +8279,14 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             /* The compat runner's view of the frame (recomp_status.h). */
             if (!show)
                 ;                         /* a fast-forward flip not shown */
-            else if (have && s_backend_present && ready.host_px)
+            else if (have && (s_backend_present || nv2a_raw_draws()) && ready.host_px)
                 recomp_status_frame(ready.host_px, ready.host_w, ready.host_h, ready.host_pitch, 4);
             else if (have)
                 recomp_status_frame((const void *)((uintptr_t)ready.va + (uintptr_t)xbox_GetMemoryOffset()),
                                     ready.w, ready.h, ready.pitch, ready.bpp);
             else
                 recomp_status_frame(NULL, 0, 0, 0, 0);
-            if (have && s_backend_present && ready.host_px) {
+            if (have && (s_backend_present || nv2a_raw_draws()) && ready.host_px) {
                 /* The back end's own pixels (an internal resolution above
                  * the guest's, or RECOMP_GPU_PRESENT=host): straight to the
                  * window, guest memory untouched. */
@@ -8180,7 +8302,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                  * present hook stores the surface's own format (X1R5G5B5
                  * for colour formats 1 and 2); the CPU rasteriser writes
                  * R5G6B5 whatever the format. */
-                xbox_FramebufferWindowSetFormat(s_backend_present ? ready.format & 0xF : 0x3);
+                xbox_FramebufferWindowSetFormat((s_backend_present || nv2a_raw_draws()) ? ready.format & 0xF : 0x3);
                 xbox_FramebufferWindowSet(ready.va, ready.pitch);
                 xbox_FramebufferWindowSetAA(s_gpu.aa_sy > 1.5f ? 2 : 1);
                 xbox_FramebufferWindowPresent(ready.va, ready.pitch);
@@ -8196,6 +8318,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         s_gpu.drawn_stale = 1;
         if (s_backend && s_backend->flip)
             s_backend->flip();
+        nv2a_raw_flip();    /* v23: raw back end, same flip contract */
         flip_cap_book();
 #ifdef XBOXRECOMP_LSFG
         frame_lock_at_flip();
@@ -8671,6 +8794,12 @@ void nv2a_pb_exec_report(void)
             s_gpu.color_offset, s_gpu.pitch, s_gpu.clip_w, s_gpu.clip_h,
             s_gpu.clip_x, s_gpu.clip_y, s_gpu.clears,
             s_gpu.unhandled_total, s_unhandled_count);
+    if (nv2a_raw_draws())
+        fprintf(stderr, "[GPUHAKUX] executor suppressed draws=%llu clears=%llu"
+                        " inline_words=%llu (raw renderer draws)\n",
+                (unsigned long long)s_raw_suppressed_draws,
+                (unsigned long long)s_raw_suppressed_clears,
+                (unsigned long long)s_raw_suppressed_words);
     fprintf(stderr, "[GPU] draws %u (%u with coordinates), %u indices;"
                     " x %.1f..%.1f  y %.1f..%.1f\n",
             s_gpu.draws, s_gpu.nonzero_draws, s_gpu.verts,
@@ -8847,6 +8976,7 @@ void nv2a_pb_exec_state_prepare(void)
         zpass_resolve_queue(1, 0);
     if (s_backend && s_backend->state)
         s_backend->state(NV2A_BACKEND_STATE_FLUSH);
+    nv2a_raw_state(NV2A_BACKEND_STATE_FLUSH);
 }
 
 void nv2a_pb_exec_state_after_load(void)
@@ -8858,6 +8988,7 @@ void nv2a_pb_exec_state_after_load(void)
     s_zp_acc = 0;
     if (s_backend && s_backend->state)
         s_backend->state(NV2A_BACKEND_STATE_DROP);
+    nv2a_raw_state(NV2A_BACKEND_STATE_DROP);
     /* The back end re-uploads every constant at its next batch. */
     for (i = 0; i < NV2A_VSH_CONSTANTS; i++)
         s_ffpc_stamp[i] = ++s_ffpc_serial;
