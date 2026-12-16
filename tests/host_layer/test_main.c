@@ -1310,7 +1310,7 @@ static int run_overlay(void)
         perf_overlay_text(text, sizeof text);
         printf("overlay %s:\n%s\n", cfgs[c].console, text);
         CHECK(strstr(text, "FPS ") == text);
-        CHECK((strstr(text, "DRAWS 120") != NULL) == (c == 3));
+        CHECK((strstr(text, "DESENHOS 120") != NULL) == (c == 3));
         if (c == 3)
             CHECK(strstr(text, "\nGAME 30.0 fps\n") != NULL);
         else

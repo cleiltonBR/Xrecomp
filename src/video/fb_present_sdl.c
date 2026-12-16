@@ -108,6 +108,7 @@
 #if defined(XBOXRECOMP_HAVE_GPU)
 #include "nv2a_gl.h"          /* src/gpu: RECOMP_GPU=1 */
 #include "nv2a_vk.h"          /* src/gpu: RECOMP_GPU=vulkan */
+#include "nv2a_hakux.h"       /* src/gpu: RECOMP_GPU=vulkan-hakux (v23) */
 #endif
 #if defined(XBOXRECOMP_LSFG)
 #include "framegen_pacer.h"   /* src/framegen: RECOMP_LSFG=1 */
@@ -2074,7 +2075,16 @@ int xbox_HostWindowMain(int (*guest_main)(void))
      * memory or host pixels (src/gpu/nv2a_gl.c, src/gpu/nv2a_vk.c).
      * gpu_installed means the GL back end specifically: only it takes
      * part in the zero-copy share below. */
-    if (!nv2a_vk_install_from_env())
+    /* v26: vulkan-hakux is PENDING here (3): guest memory does not
+     * exist yet, so no gate may decide (v25 decided here, read the
+     * unbuilt layout, and fell back all session). Install NO late
+     * back end now; nv2a_hakux_memory_ready() at the end of
+     * xbox_MemoryLayoutInit installs the drawer -- the transplant,
+     * or the current Vulkan/GLES as a loud, on-screen-warned
+     * fallback. (GL zero-copy share stays off on that fallback path:
+     * gpu_installed is only set by the direct install below.) */
+    if (nv2a_hakux_install_from_env() == 0
+            && !nv2a_vk_install_from_env())
         gpu_installed = nv2a_gl_install_from_env();
 #endif
     (void)gpu_installed;

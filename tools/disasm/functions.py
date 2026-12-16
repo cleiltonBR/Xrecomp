@@ -198,6 +198,7 @@ class FunctionDetector:
         # a long body at a constant that happens to name an instruction suffix.
         self._pass_data_ptr_targets(sections)
 
+        _late_before = (len(self._candidates), len(self._alias_entries))
         # Function addresses taken as an immediate. Runs once, after the
         # bodies exist: the test is whether the target lands in a gap, which
         # needs the gaps to be known. One rebuild picks up what it finds.
@@ -255,6 +256,46 @@ class FunctionDetector:
             self._build_functions(sections)
             self._close_tail_jump_targets(sections)
             self._build_alias_entries()
+
+        # v19 fixpoint between the late passes (bounded, same gates, no
+        # strict mode): a start found by gap/static discovery can feed the
+        # immediate/table/orphan passes and vice versa. Repeat the late
+        # block while it keeps finding candidates/aliases, at most 3
+        # rounds in total (the one above is round 1); count the rounds.
+        self.late_rounds = 1
+        for _round in range(2, 4) if (len(self._candidates),
+                                      len(self._alias_entries)) != _late_before else ():
+            before = (len(self._candidates), len(self._alias_entries))
+            if self._pass_imm_ref_targets(sections):
+                self.functions.clear()
+                self._build_functions(sections)
+            if self._pass_jump_table_followers(sections):
+                self.functions.clear()
+                self._build_functions(sections)
+            if self._pass_gap_prologues(sections):
+                self.functions.clear()
+                self._build_functions(sections)
+            self._pass_static_discovery(sections)
+            if self._disc().run_packed_tables(sections):
+                self.functions.clear()
+                self._build_functions(sections)
+                self._close_tail_jump_targets(sections)
+            self._pass_data_ptr_targets(sections)
+            self._pass_seed_aliases()
+            self._close_tail_jump_targets(sections)
+            self._pass_alias_branch_orphans()
+            self._build_alias_entries()
+            if self._disc().run_gaps(sections):
+                self.functions.clear()
+                self._build_functions(sections)
+                self._close_tail_jump_targets(sections)
+                self._build_alias_entries()
+            self.late_rounds = _round
+            if (len(self._candidates), len(self._alias_entries)) == before:
+                break
+        print(f"  late-pass fixpoint: {self.late_rounds} round(s), "
+              f"{len(self._candidates)} candidates, "
+              f"{len(self._alias_entries)} aliases")
 
         # A start inside the last instruction of the body before it cut that
         # body short (WP2): make it an alias, so both stay callable and the

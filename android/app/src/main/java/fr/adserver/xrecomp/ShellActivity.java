@@ -152,6 +152,14 @@ public class ShellActivity extends SDLActivity {
                 Os.setenv("RECOMP_APU_TRACE", "1", true);
             if (Os.getenv("RECOMP_APU_LOOP_NOTIFY") == null)
                 Os.setenv("RECOMP_APU_LOOP_NOTIFY", "1", true);
+            /* v22 GPU state capture: the flag file Settings > Advanced creates and
+             * the [GPUSIG] file the back end appends to (in the diagnostic ZIP).
+             * Always set: the back ends only stat the flag once a flip. */
+            java.io.File logsDir = new java.io.File(getFilesDir(), "logs");
+            Os.setenv("RECOMP_GPU_SIGDUMP",
+                    new java.io.File(logsDir, "gpu-capture.flag").getAbsolutePath(), true);
+            Os.setenv("RECOMP_GPU_CAPTURE_FILE",
+                    new java.io.File(logsDir, "gpu-state.txt").getAbsolutePath(), true);
             String guestCpusWas = Os.getenv("RECOMP_GUEST_CPUS");
             Os.setenv("RECOMP_GUEST_CPUS", "all", true);
             Log.i(LauncherActivity.TAG, "shell: diag build v15: guest CPUs=multi (RECOMP_GUEST_CPUS=all, was "
@@ -349,7 +357,8 @@ public class ShellActivity extends SDLActivity {
         String gpu = xbox ? effectiveGpu() : null;
         boolean profileSoftware = xbox && tid != null && Pack.forcesOff(getFilesDir(), tid, RecompConfig.ENV_GPU);
         boolean xboxVulkan = xbox && !profileSoftware && gpu != null
-                             && gpu.equalsIgnoreCase(RecompConfig.GPU_VULKAN);
+                             && (gpu.equalsIgnoreCase(RecompConfig.GPU_VULKAN)
+                                 || gpu.equalsIgnoreCase(RecompConfig.GPU_VULKAN_HAKUX));
         if ((n64 || xboxVulkan) && gameApp())   // XRecomp's choice as it is now (VkDriverShare); unchanged: nothing written
             VkDriverShare.sync(this);
         VkDrivers drivers = VkDrivers.of(this);
@@ -419,6 +428,14 @@ public class ShellActivity extends SDLActivity {
         return v != null && v.trim().equalsIgnoreCase(VkDrivers.SYSTEM);
     }
 
+    /** One RECOMP_GPU value for the [RENDERER] line: unset follows the next level, « » is the runtime default. */
+    private static String gpuLabel(String v) {
+        if (v == null)
+            return "unset";
+        String t = v.trim();
+        return t.isEmpty() ? "auto" : t;
+    }
+
     /** One async-shaders value for the [SHADER] line: unset follows the next level (or the on default). */
     private static String asyncLabel(String v) {
         return v == null ? "unset" : v.trim().isEmpty() ? "default(on)" : v.trim();
@@ -453,6 +470,31 @@ public class ShellActivity extends SDLActivity {
             }
         }
         Log.i(LauncherActivity.TAG, env.logLine((tid != null ? tid : "(no title)") + " (" + c.id + ")"));
+        // v21: prove which renderer this launch uses and where it came from. A per-game RECOMP_GPU wins over
+        // Settings' global one; changing only the global value then looks like the selector is broken (the
+        // v20 OpenGL test still ran Vulkan this way). The native [GPUVK]/[GPUGL] line names the backend
+        // actually instantiated; this line names the selection it came from.
+        if (c == Console.XBOX) {
+            String gpuGlobal = cfg == null ? null : cfg.get(RecompConfig.ENV_GPU);
+            String gpuGame = game.get(RecompConfig.ENV_GPU);
+            String gpuEff = effectiveGpu();
+            boolean profileSoftware = tid != null
+                    && Pack.forcesOff(getFilesDir(), tid, RecompConfig.ENV_GPU);
+            String backend = profileSoftware ? "software(title profile)"
+                    : gpuEff == null ? "OpenGL(auto)"
+                    : gpuEff.equalsIgnoreCase(RecompConfig.GPU_VULKAN_HAKUX)
+                            ? "Vulkan(HakuX)(decisao apos memoria pronta; fallback com aviso na tela)"
+                    : gpuEff.equalsIgnoreCase(RecompConfig.GPU_VULKAN) || gpuEff.equalsIgnoreCase("vk")
+                            ? "Vulkan"
+                    : RecompConfig.GPU_SOFTWARE.equals(gpuEff) ? "software"
+                    : "OpenGL";
+            Log.i(LauncherActivity.TAG, "shell: [RENDERER] global=" + gpuLabel(gpuGlobal)
+                                        + " game=" + gpuLabel(gpuGame)
+                                        + " effective=" + gpuLabel(gpuEff)
+                                        + " source=" + (gpuGame != null ? "per-game(overrides Settings)"
+                                                        : gpuGlobal != null ? "Settings" : "default")
+                                        + " backend=" + backend + " game=" + tid);
+        }
         // Diag v18: async shader compilation, global vs this game's own vs effective (the game's key wins,
         // its « default » is on; else Settings' global; else on). One line, so a log proves the toggle's state.
         String asyncGlobal = cfg == null ? null : cfg.get(RecompConfig.ENV_ASYNC_SHADERS);
@@ -482,7 +524,8 @@ public class ShellActivity extends SDLActivity {
         File ext = GameStore.externalFilesDir(this);
         int n = PadDevices.connected(this).size();
         GameCrumbs.start(this, console, startEnv, n,
-                         ext == null ? 0 : GameCrumbs.enabledMods(new File(ext, "mods"), console, tid));
+                         ext == null ? 0 : GameCrumbs.enabledMods(new File(ext, "mods"), console, tid),
+                         effectiveGpu());
         pads = new GameCrumbs.Pads(n);
         android.hardware.input.InputManager im =
                 (android.hardware.input.InputManager)getSystemService(Context.INPUT_SERVICE);
