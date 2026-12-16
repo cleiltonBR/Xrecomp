@@ -3267,6 +3267,15 @@ static void bridge_AvSetDisplayMode(void)
          * framebuffer. Resolving once here is the fix; resolving in each
          * caller is how there came to be two of them disagreeing. */
         xbox_SetDisplayFramebuffer(fb_va, pitch);
+        {   /* v25: the hakuX transplant's display mode/fb (weak; only
+             * acts while its tap draws). fb stays physical for it. */
+            extern void nv2a_hakux_display_mode(uint32_t, uint32_t,
+                                                unsigned, uint32_t)
+                __attribute__((weak));
+            if (nv2a_hakux_display_mode)
+                nv2a_hakux_display_mode(pitch, format,
+                                        (mode & 0x40000000u) ? 50u : 60u, fb);
+        }
     }
     xbox_AvSetDisplayMode(XBOX_TO_NATIVE(addr), step, mode, format, pitch, fb);
     g_eax = 0;

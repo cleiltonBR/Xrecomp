@@ -2668,11 +2668,15 @@ public class LauncherActivity extends Activity {
         if (st == State.READY)
             xbeShaLater(dir, tid);
         boolean otherXbe = st == State.READY && preparing && prep == Prep.NEEDED && otherXbe(tid);
-        boolean olderToolkit = st == State.READY && prep == Prep.PLAYABLE && heal == null && olderToolkit(tid);
-        // WP6: the Enhancements switch differs from the pack's: offered like a newer toolkit (Play stays first).
-        boolean enhChanged = st == State.READY && prep == Prep.PLAYABLE && heal == null && !olderToolkit
+        // v19: a pack from an older toolkit still plays and Home no longer nags about it -- the
+        // info and a manual Prepare again live in Manage (a prepared game stays prepared across
+        // app updates). OTHER_XBE above stays forced. WP6 enhancements differing keeps its offer.
+        boolean enhChanged = st == State.READY && prep == Prep.PLAYABLE && heal == null
                              && enhancementsChanged(tid);
-        olderToolkit |= enhChanged;
+        boolean olderToolkit = enhChanged;
+        // v19: a complete preparation that did not finish complete says what is missing.
+        String incomplete = st == State.READY && prep == Prep.PLAYABLE && heal == null && !running
+                            ? Pack.incompleteImages(getFilesDir(), tid) : null;
         // XBA-129: a self-healing round in the background (Play stays), or one to start / offer after a good run.
         PrepareProtocol.Status healing = prep == Prep.PLAYABLE && !running ? backgroundPrepare(tid) : null;
         boolean improve = heal != null && heal.offer == SelfHeal.Offer.IMPROVE;
@@ -2733,8 +2737,12 @@ public class LauncherActivity extends Activity {
             statusText = getString(R.string.HOME_IMPROVING, progressLine(healing));
             statusColor = Theme.ACCENT;
             heroLine(info, statusText, statusColor);
+        } else if (incomplete != null) {
+            statusText = getString(R.string.HOME_INCOMPLETE, incomplete);
+            statusColor = Theme.WARN;
+            heroLine(info, statusText, statusColor);
         } else if (olderToolkit) {
-            statusText = getString(enhChanged ? R.string.HOME_ENHANCEMENTS_CHANGED : R.string.HOME_OLDER_TOOLKIT);
+            statusText = getString(R.string.HOME_ENHANCEMENTS_CHANGED);
             statusColor = Theme.WARN;
             heroLine(info, statusText, statusColor);
         } else if (st == State.READY) {
@@ -2808,7 +2816,9 @@ public class LauncherActivity extends Activity {
                     onPlay();
                 });
             play.setDim(st != State.READY);
-            if (olderToolkit)   // offered, never forced: Play stays first (a Prepare takes 10-30 min)
+            if (incomplete != null)   // finish the complete preparation; Play stays first
+                pill(buttons, null, getString(R.string.PREPARE_AGAIN), false, this::startPrepare);
+            else if (olderToolkit)   // offered, never forced: Play stays first (a Prepare takes 10-30 min)
                 pill(buttons, null, getString(R.string.PREPARE_AGAIN), false, this::onPrepareNewToolkit);
             else if (healing != null)
                 pill(buttons, null, getString(R.string.SELF_HEAL_STOP), false, this::onStopHealing);
@@ -2838,7 +2848,7 @@ public class LauncherActivity extends Activity {
                      : prep == Prep.RUNNING ? Tip.PREPARING
                      : improve || healing != null || heal != null && heal.offer == SelfHeal.Offer.PREPARE_AGAIN
                        ? Tip.NEW_CODE
-                     : olderToolkit && !enhChanged ? Tip.UPDATE : null, true);
+                     : null, true);
         if (copying)
             setNote(getString(R.string.HANDOVER_COPYING_NOTE), NOTE_INFO);
         else if (preparing && prep == Prep.INTERRUPTED)
@@ -2861,14 +2871,15 @@ public class LauncherActivity extends Activity {
             setNote(handoverNoteText, handoverNoteKind);
             if (handoverNoteKind == NOTE_OK)
                 handoverNoteText = null;   // « copied »: said once
-        } else if (olderToolkit)
-            setNote(getString(enhChanged ? R.string.HOME_ENHANCEMENTS_CHANGED_NOTE : R.string.HOME_OLDER_TOOLKIT_NOTE,
-                              estimate()), NOTE_INFO);
+        } else if (incomplete != null)
+            setNote(getString(R.string.HOME_INCOMPLETE_NOTE), NOTE_WARN);
+        else if (olderToolkit)
+            setNote(getString(R.string.HOME_ENHANCEMENTS_CHANGED_NOTE, estimate()), NOTE_INFO);
         else if (st == State.READY && !preparing && (rec() != null ? rec().lastPlayed : GameStore.lastPlayed(this)) <= 0)
             setNote(getString(R.string.HOME_LEAD_READY), NOTE_INFO);   // before the first play: where the menu is
         // XBA-129: the setting on, the launcher starts the round itself (a note says so, the Prepare can be stopped).
         boolean crashRound = heal != null && heal.offer == SelfHeal.Offer.PREPARE_AGAIN;
-        if (SelfHeal.auto(this) && !running && (improve || crashRound))
+        if (SelfHeal.auto(this) && !running && (crashRound || (improve && !PrepareMode.complete(this))))
             poller.post(() -> autoRound(tid));
         else if (!roundChecked && prep == Prep.PLAYABLE && healing == null && !running && tid != null
                  && SelfHeal.read(workDir(tid)).roundOpen) {
@@ -2956,6 +2967,15 @@ public class LauncherActivity extends Activity {
             }
             if (!confirmSwitch())
                 return;
+            // v19: Play cancels a background Prepare instead of competing with the game.
+            if (backgroundPrepare(titleId()) != null) {
+                Log.i(TAG, "launcher: background prepare cancelled by Play " + titleId());
+                try {
+                    startService(PrepareService.cancelIntent(this, titleId()));
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "launcher: cannot cancel the background prepare", e);
+                }
+            }
             launchShell(false);
             return;
         }
@@ -3028,9 +3048,11 @@ public class LauncherActivity extends Activity {
                            GameStore::setUiSound, R.string.UI_SOUND_ON, R.string.UI_SOUND_OFF);
             launcherToggle(list, R.string.UI_HAPTICS, R.string.UI_HAPTICS_DETAIL, GameStore::uiHaptics,
                            GameStore::setUiHaptics, R.string.UI_HAPTICS_ON, R.string.UI_HAPTICS_OFF);
-            if (Toolchain.available(this))   // XBA-129: only where the app prepares games
+            if (Toolchain.available(this)) {   // XBA-129 + v19: only where the app prepares games
+                prepareModeRow(list);
                 launcherToggle(list, R.string.SELF_HEAL, R.string.SELF_HEAL_DETAIL, SelfHeal::auto, SelfHeal::setAuto,
                                R.string.SELF_HEAL_ON, R.string.SELF_HEAL_OFF);
+            }
             if (DualScreen.available(this, CompanionScreen.ownDisplayId(this)))
                 bottomScreenRow(list);
             if (TitleApp.ownTitleId(this) == null)   // a game's own app is made again from XRecomp, never updated
@@ -3092,6 +3114,8 @@ public class LauncherActivity extends Activity {
                     this::shareLastGameLog);
             listRow(list, getString(R.string.SHARE_DIAG_LOG), getString(R.string.SHARE_DIAG_LOG_DETAIL),
                     this::shareDiagLog);
+            listRow(list, getString(R.string.GPU_CAPTURE), getString(R.string.GPU_CAPTURE_DETAIL),
+                    this::armGpuCapture);
             if (CrashReport.available(this))
                 listRow(list, getString(R.string.REPORT_LAST_GAME), getString(R.string.REPORT_LAST_GAME_DETAIL),
                         this::reportLastGame);
@@ -3210,6 +3234,27 @@ public class LauncherActivity extends Activity {
      * (profiles/titles/<id>), on by default. Off, the next Prepare passes XBA_NO_TITLE_LAYER=1; Home then offers
      * Prepare again (enhancementsChanged).
      */
+    /** v19: "Preparation: Complete (default) / Quick" -- quick only by this explicit choice. */
+    private void prepareModeRow(LinearLayout list) {
+        MenuRow r = settingRow(list, getString(R.string.PREPARE_MODE), getString(R.string.PREPARE_MODE_DETAIL));
+        r.setChoices(new String[] { getString(R.string.PREPARE_MODE_COMPLETE),
+                                    getString(R.string.PREPARE_MODE_QUICK) });
+        Runnable refresh = () -> r.setValue(getString(PrepareMode.complete(this)
+                                                      ? R.string.PREPARE_MODE_COMPLETE
+                                                      : R.string.PREPARE_MODE_QUICK));
+        refresh.run();
+        r.cycler = d -> {
+            boolean complete = !PrepareMode.complete(this);
+            PrepareMode.setComplete(this, complete);
+            refresh.run();
+            feedback.play(UiFeedback.Cue.MOVE, r);
+            setNote(getString(complete ? R.string.PREPARE_MODE_COMPLETE_NOTE
+                                       : R.string.PREPARE_MODE_QUICK_NOTE), NOTE_OK);
+            Log.i(TAG, "launcher: prepare_mode=" + PrepareMode.mode(this));
+        };
+        r.setOnClickListener(v -> r.cycler.step(1));
+    }
+
     private void enhancementsRow(LinearLayout list, String tid, String title) {
         MenuRow r = settingRow(list, getString(R.string.ENHANCEMENTS), getString(R.string.ENHANCEMENTS_DETAIL, title));
         r.setChoices(new String[] { getString(R.string.VAL_ON), getString(R.string.VAL_OFF) });
@@ -3270,9 +3315,56 @@ public class LauncherActivity extends Activity {
         refreshOptionRow(r, o);
         if (setsUpscale(o))
             warmupSoon(lastN64Tid());
-        if (o.title == R.string.OPT_GPU)
+        if (o.title == R.string.OPT_GPU) {
             refreshRendererDims();
+            // v21: a game's own renderer overrides this global one, so a global change alone can look
+            // ignored (it was, in the v20 OpenGL test). Say how many games carry their own, in the log
+            // and on screen, instead of letting the player guess.
+            int own = gamesWithOwnRenderer();
+            String v = cfg.get(RecompConfig.ENV_GPU);
+            Log.i(TAG, "launcher: renderer (Settings) = " + (v == null ? "auto" : v)
+                       + "; games with their own renderer: " + own);
+            if (own > 0)
+                setNote(getString(R.string.OPT_GPU_GAME_OVERRIDE, own), NOTE_OK);
+        }
         feedback.play(UiFeedback.Cue.MOVE, r);
+    }
+
+    /** The effective renderer for the selected game: its own RECOMP_GPU, else Settings', else auto. */
+    private String effectiveRenderer() {
+        String tid = titleId();
+        String own = tid == null ? null : GameSettings.raw(this, tid, RecompConfig.ENV_GPU);
+        if (own != null)
+            return own.trim().isEmpty() ? "auto" : own.trim().toLowerCase(java.util.Locale.ROOT);
+        java.io.File ext = GameStore.externalFilesDir(this);
+        String v = ext == null ? null : RecompConfig.load(ext).get(RecompConfig.ENV_GPU);
+        return v == null || v.trim().isEmpty() ? "auto" : v.trim().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private void rememberLaunchedRenderer() {
+        getSharedPreferences("renderer_launch", MODE_PRIVATE).edit()
+                .putString("effective", effectiveRenderer()).apply();
+    }
+
+    private boolean rendererChangedSinceLaunch() {
+        String was = getSharedPreferences("renderer_launch", MODE_PRIVATE).getString("effective", null);
+        return was != null && !was.equals(effectiveRenderer());
+    }
+
+    /** How many games carry their own RECOMP_GPU (which wins over Settings' renderer for that game). */
+    private int gamesWithOwnRenderer() {
+        java.io.File[] files = GameSettings.dir(getFilesDir()).listFiles();
+        int n = 0;
+        if (files == null)
+            return 0;
+        for (java.io.File f : files) {
+            if (!f.isFile() || !f.getName().endsWith(GameSettings.SUFFIX))
+                continue;
+            String key = f.getName().substring(0, f.getName().length() - GameSettings.SUFFIX.length());
+            if (GameSettings.raw(this, key, RecompConfig.ENV_GPU) != null)
+                n++;
+        }
+        return n;
     }
 
     private void saveSettings() {
@@ -4121,6 +4213,15 @@ public class LauncherActivity extends Activity {
             storageMeasureLater(items);
             saveTransferRows(list, key);
         }
+        // v19: an older-toolkit pack is information here, not a Home nag; preparing again is manual.
+        String manageTid = titleId();
+        if (manageTid != null && olderToolkit(manageTid))
+            listRow(list, getString(R.string.MANAGE_OLDER_TOOLKIT),
+                    getString(R.string.MANAGE_OLDER_TOOLKIT_DETAIL), this::onPrepareNewToolkit);
+        String incomplete = manageTid == null ? null : Pack.incompleteImages(getFilesDir(), manageTid);
+        if (incomplete != null)
+            listRow(list, getString(R.string.HOME_INCOMPLETE, incomplete),
+                    getString(R.string.HOME_INCOMPLETE_NOTE), this::startPrepare);
         describe(change.description, facts, Theme.TEXT_DIM);
         addHint("A", R.string.HINT_SELECT, this::clickFocused);
         addHint("B", R.string.HINT_BACK, this::back);
@@ -5443,6 +5544,10 @@ public class LauncherActivity extends Activity {
      * included (the valid pack plays until the new one replaces it).
      */
     private boolean startPrepare(boolean background) {
+        if (background && gameRunning()) {   // v19: never a background Prepare beside a running game
+            Log.i(TAG, "launcher: background prepare deferred, a game is running");
+            return false;
+        }
         // SOURCE: the game's files, or, before an import, the library's cached default.xbe (tools.prepare needs
         // only the XBE).
         String tid = titleId(), dir = gameDir();
@@ -5478,11 +5583,13 @@ public class LauncherActivity extends Activity {
         s.msg = getString(R.string.PREPARE_STARTING);
         s.log = PrepareService.logFile(this, tid).getAbsolutePath();
         s.background = background;
+        s.mode = PrepareMode.mode(this);
         File sf = PrepareService.statusFile(this, tid);
         try {
             PrepareProtocol.writeStatus(sf, s);
             startForegroundService(PrepareService.startIntent(this, dir, tid, gameTitle(gameDir()))
-                                           .putExtra(PrepareService.EXTRA_BACKGROUND, background));
+                                           .putExtra(PrepareService.EXTRA_BACKGROUND, background)
+                                           .putExtra(PrepareService.EXTRA_MODE, PrepareMode.mode(this)));
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "launcher: cannot start the Prepare", e);
             s.state = PrepareProtocol.FAILED;
@@ -5495,7 +5602,7 @@ public class LauncherActivity extends Activity {
             setNote(getString(R.string.PREPARE_START_FAILED, String.valueOf(e.getMessage())), NOTE_ERROR);
             return false;
         }
-        Log.i(TAG, "launcher: prepare started for " + tid + " (" + dir + ")"
+        Log.i(TAG, "launcher: prepare started for " + tid + " (" + dir + ") mode=" + PrepareMode.mode(this)
                    + (background ? ", in the background" : ""));
         cancelSent = false;
         if (background) {
@@ -5548,7 +5655,9 @@ public class LauncherActivity extends Activity {
         info.addView(progress, pl);
         prepProgress = progress;
 
-        prepCaption = Theme.text(this, Theme.T_BODY, Theme.REGULAR, Theme.TEXT_DIM, getString(R.string.PREPARE_KEEPS));
+        prepCaption = Theme.text(this, Theme.T_BODY, Theme.REGULAR, Theme.TEXT_DIM,
+                                 getString(PrepareMode.complete(this) ? R.string.PREPARE_KEEPS_COMPLETE
+                                                                      : R.string.PREPARE_KEEPS));
         LinearLayout.LayoutParams cl = lp(PREPARE_BAR_W, WRAP);
         cl.topMargin = Theme.S5;
         info.addView(prepCaption, cl);
@@ -5732,6 +5841,30 @@ public class LauncherActivity extends Activity {
                 }
             });
         }, "diag-bundle").start();
+    }
+
+    /**
+     * « Capturar estado da GPU » (Settings › Advanced, v22): creates the flag file the
+     * native back ends watch (RECOMP_GPU_SIGDUMP, set by ShellActivity); the next frame
+     * drawn is recorded as [GPUSIG] signatures (Vulkan or OpenGL) into gpu-state.txt,
+     * which the diagnostic ZIP carries. Works before launching or while the game runs
+     * in its own process: the flag is a file, not an intent.
+     */
+    private void armGpuCapture() {
+        File flag = LogProvider.gpuCaptureFlagFile(this);
+        try {
+            File d = flag.getParentFile();
+            if (d != null && !(d.mkdirs() || d.isDirectory()))
+                throw new java.io.IOException("no logs dir");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(flag)) {
+                out.write("1\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            Log.i(TAG, "launcher: GPU capture armed (" + flag + ")");
+            setNote(getString(R.string.GPU_CAPTURE_ARMED), NOTE_OK);
+        } catch (java.io.IOException e) {
+            Log.w(TAG, "launcher: cannot arm GPU capture", e);
+            setNote(getString(R.string.GPU_CAPTURE_FAILED), NOTE_ERROR);
+        }
     }
 
     /** « Share log »: prepare.log through LogProvider, to whatever app the player picks. */
@@ -6166,9 +6299,9 @@ public class LauncherActivity extends Activity {
             color = Theme.ERROR;
             break;
         case PLAYABLE:
-            line = older ? getString(R.string.HOME_OLDER_TOOLKIT)
-                 : found > 0 ? getString(R.string.ROM_NEW_CODE, found) : getString(R.string.ROM_PREPARED);
-            color = older || found > 0 ? Theme.WARN : Theme.OK;
+            // v19: older-toolkit is Manage/Options information, not a Home nag.
+            line = found > 0 ? getString(R.string.ROM_NEW_CODE, found) : getString(R.string.ROM_PREPARED);
+            color = found > 0 ? Theme.WARN : Theme.OK;
             break;
         default:
             line = getString(prepares ? R.string.ROM_NOT_PREPARED : R.string.ROM_PS1_LINE);
@@ -6203,7 +6336,7 @@ public class LauncherActivity extends Activity {
             pill(buttons, null, getString(R.string.PREPARE_SEE_WHY), false, () -> go(Screen.PREPARE));
             break;
         case PLAYABLE:
-            if (older || found > 0)
+            if (found > 0)
                 pill(buttons, null, getString(R.string.PREPARE_AGAIN), false, () -> startRomPrepare(e));
             break;
         default:
@@ -6248,7 +6381,7 @@ public class LauncherActivity extends Activity {
 
         if (prepares)
             offerTip(p == Prep.RUNNING ? Tip.PREPARING
-                     : p == Prep.PLAYABLE ? (older ? Tip.UPDATE : found > 0 ? Tip.NEW_CODE : null)
+                     : p == Prep.PLAYABLE ? (found > 0 ? Tip.NEW_CODE : null)
                      : p == Prep.NEEDED ? (x360 ? Tip.PREPARE : Tip.AT_ONCE) : null, false);
         if (e.chip == GameState.Chip.RUNNING)
             setNote(getString(R.string.GAME_RUNNING_HOME), NOTE_INFO);
@@ -6261,8 +6394,7 @@ public class LauncherActivity extends Activity {
                     : getString(x360 ? R.string.ROM_X360_FAILED_NOTE : R.string.ROM_FAILED_NOTE,
                                 ps == null ? "" : ps.code), NOTE_WARN);
         else if (p == Prep.PLAYABLE)
-            setNote(older ? getString(R.string.ROM_OLDER_TOOLKIT_NOTE)
-                    : found > 0 ? getString(R.string.ROM_NEW_CODE_NOTE, found) : getString(R.string.ROM_PREPARED_NOTE),
+            setNote(found > 0 ? getString(R.string.ROM_NEW_CODE_NOTE, found) : getString(R.string.ROM_PREPARED_NOTE),
                     NOTE_INFO);
         else if (p == Prep.NEEDED || p == Prep.CANCELLED || p == Prep.INTERRUPTED)
             setNote(getString(x360 ? (X360Key.present(this) || X360Key.builtin(this) ? R.string.ROM_X360_NOT_PREPARED_NOTE
@@ -6316,10 +6448,12 @@ public class LauncherActivity extends Activity {
         s.startedAt = s.updatedAt = System.currentTimeMillis();
         s.msg = getString(R.string.PREPARE_STARTING);
         s.log = PrepareService.logFile(this, e.tid).getAbsolutePath();
+        s.mode = PrepareMode.mode(this);
         File sf = PrepareService.statusFile(this, e.tid);
         try {
             PrepareProtocol.writeStatus(sf, s);
-            startForegroundService(PrepareService.startIntent(this, rom, e.tid, e.title()));
+            startForegroundService(PrepareService.startIntent(this, rom, e.tid, e.title())
+                                           .putExtra(PrepareService.EXTRA_MODE, PrepareMode.mode(this)));
         } catch (IOException | RuntimeException ex) {
             Log.w(TAG, "launcher: cannot start the Prepare", ex);
             s.state = PrepareProtocol.FAILED;
@@ -10510,7 +10644,7 @@ public class LauncherActivity extends Activity {
         File work = workDir(tid);
         if (!running && mainProcessPid() == 0 && tid.equals(GameStore.launchedTitleId(this))) {
             try {
-                if (SelfHeal.onExit(work, lastGameExit())) {
+                if (SelfHeal.onExit(work, lastGameExit(), PrepareMode.complete(this))) {
                     SelfHeal.State s = SelfHeal.read(work);
                     long now = System.currentTimeMillis();   // the game's journal (GameJournal)
                     if ((s.offer == SelfHeal.Offer.IMPROVE || s.offer == SelfHeal.Offer.PREPARE_AGAIN) && s.seeds > 0)
@@ -10586,15 +10720,15 @@ public class LauncherActivity extends Activity {
         Log.i(TAG, "launcher: self-healing " + tid + ": " + o);
         if (o == SelfHeal.Offer.PREPARE_AGAIN)
             onPrepareAgain();
-        else if (o == SelfHeal.Offer.IMPROVE)
+        else if (o == SelfHeal.Offer.IMPROVE && !PrepareMode.complete(this))
             onImprove();
     }
 
     /** XBA-129: a run that ended well found code the analysis missed: a round in the background, Play stays. */
     private void onImprove() {
         String tid = titleId();
-        if (tid == null || prep() != Prep.PLAYABLE)
-            return;
+        if (tid == null || prep() != Prep.PLAYABLE || PrepareMode.complete(this) || gameRunning())
+            return;   // v19: complete preparation has no background improvement round
         try {
             SelfHeal.startRound(workDir(tid), true);
         } catch (IOException e) {
@@ -10773,6 +10907,14 @@ public class LauncherActivity extends Activity {
         boolean other = !selectedIsLaunched() && gameDir() != null;
         boolean fromRom = GameStore.launchedRom(this) != null;   // the process runs a GBA ROM: never this game
         int pid = mainProcessPid();
+        // v21: the renderer is chosen when the game process starts; bringing a live game back after the
+        // player changed it (Settings or the game's own) kept the old backend until the whole app was
+        // restarted. A changed effective renderer restarts the game process here instead, so Play applies
+        // the choice with no app restart.
+        if (pid != 0 && !restart && !other && !fromRom && rendererChangedSinceLaunch()) {
+            Log.i(TAG, "launcher: renderer changed since launch, restarting the game process to apply it");
+            restart = true;
+        }
         if (pid != 0 && !restart && (other || fromRom || !shellAlive())) {
             Log.i(TAG, "launcher: main process " + pid + (other || fromRom ? " runs another game"
                                                                            : " has no game window")
@@ -10821,6 +10963,8 @@ public class LauncherActivity extends Activity {
                 writeGames();
             }
         }
+        if (!resume)
+            rememberLaunchedRenderer();
         Log.i(TAG, "launcher: play");
         if (warmupArmed) {   // the game's own start compiles them (with its progress line) and keeps them
             poller.removeCallbacks(warmupTick);
