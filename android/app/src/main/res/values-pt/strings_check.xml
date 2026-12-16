@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="CHECK_LIBRARY">Conferir minha biblioteca</string>
+    <string name="CHECK_TITLE">Conferir minha biblioteca</string>
+    <string name="CHECK_CHANNEL">Conferência da biblioteca</string>
+    <plurals name="CHECK_GAMES">
+        <item quantity="one">%d jogo</item>
+        <item quantity="other">%d jogos</item>
+    </plurals>
+    <plurals name="CHECK_NOT_IMPORTED">
+        <item quantity="one">%d jogo não está no app: ele é preparado, não iniciado (importe para iniciá-lo)</item>
+        <item quantity="other">%d jogos não estão no app: eles são preparados, não iniciados (importe para iniciá-los)</item>
+    </plurals>
+    <string name="CHECK_PLAN">%1$d para preparar · %2$d para iniciar · cerca de %3$s</string>
+    <string name="CHECK_INTRO">Cada jogo é preparado se precisar, depois iniciado por 3 minutos com um controle programado (Start, depois A), e avaliado: prepares, boots, renders, responsive, sustained. O relatório não guarda dados do jogo: ID do título, nome, XDK, engines, estágio e o primeiro bloqueio. Deixe o aparelho nesta tela, ligado na tomada.</string>
+    <string name="CHECK_NOTHING">Nenhum jogo para conferir: escolha uma pasta de biblioteca ou um jogo primeiro.</string>
+    <string name="CHECK_START_ALL">Conferir todos os %d</string>
+    <string name="CHECK_START_ONE">Conferir só %s</string>
+    <string name="CHECK_SHARE">Compartilhar relatório</string>
+    <string name="CHECK_NOT_CHARGING">Sem carregar: uma conferência leva horas, ligue o aparelho na tomada.</string>
+    <string name="CHECK_NOT_CHARGING_CONFIRM">Sem carregar. Aperte de novo para começar assim mesmo.</string>
+    <string name="CHECK_PROGRESS">%1$d de %2$d</string>
+    <string name="CHECK_DONE_TITLE">%d jogos conferidos</string>
+    <string name="CHECK_PAUSE">Pausar</string>
+    <string name="CHECK_CONTINUE">Continuar</string>
+    <string name="CHECK_STOP">Parar</string>
+    <string name="CHECK_STOP_CONFIRM">Aperte Parar de novo para encerrar a conferência. Os resultados até aqui ficam no relatório.</string>
+    <string name="CHECK_KEEP_HERE">Mantenha o aparelho nesta tela: a conferência inicia cada jogo a partir daqui.</string>
+    <string name="CHECK_BACK_RUNNING">A conferência está rodando. Pare para sair, ou Pause.</string>
+    <string name="CHECK_AGAIN">Nova conferência</string>
+    <string name="CHECK_DONE">Pronto</string>
+    <string name="CHECK_REPORT_NOTE">Compartilhar relatório envia compat-results.jsonl: uma linha por jogo, sem dados do jogo.</string>
+    <string name="CHECK_NO_REPORT">Ainda nenhum relatório.</string>
+    <string name="CHECK_NO_RESULT_YET">Ainda nenhum jogo avaliado</string>
+    <string name="CHECK_STATUS_DONE">Pronto. Compartilhe o relatório.</string>
+    <string name="CHECK_STATUS_STOPPED">Parado depois de %1$d de %2$d</string>
+    <string name="CHECK_STATUS_PREPARING">Preparando %1$s · %2$s</string>
+    <string name="CHECK_STATUS_BOOTING">Rodando %1$s · %2$d s de %3$d</string>
+    <string name="CHECK_STATUS_NEXT">Próximo: %s</string>
+    <string name="CHECK_PAUSED">Pausado</string>
+    <string name="CHECK_PAUSED_AWAY">Pausado: volte a esta tela e ele continua</string>
+    <string name="CHECK_PAUSED_HOT">Pausado: o aparelho está quente demais, ele continua quando esfriar</string>
+    <string name="CHECK_PAUSED_BATTERY">Pausado: bateria baixa, ligue o aparelho na tomada</string>
+</resources>

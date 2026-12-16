@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="HANDOVER_COPYING">Copiando o jogo preparado do XRecomp… %1$d %%</string>
+    <string name="HANDOVER_COPYING_BUTTON">Copiando…</string>
+    <string name="HANDOVER_COPYING_NOTE">O XRecomp já preparou este jogo: a cópia dele está sendo assumida, em poucos segundos. Não precisa preparar de novo aqui.</string>
+    <string name="HANDOVER_BUSY">Espere alguns segundos: o jogo preparado está sendo copiado do XRecomp.</string>
+    <string name="HANDOVER_DONE">O jogo preparado foi copiado do XRecomp: aperte Jogar.</string>
+    <string name="HANDOVER_DONE_OLDER">O jogo preparado foi copiado do XRecomp. Outra versão do app o preparou: ele funciona, e Preparar de novo traz as correções desta versão.</string>
+    <string name="HANDOVER_NO_PARENT">O XRecomp não está instalado, então este app prepara o jogo sozinho.</string>
+    <string name="HANDOVER_NO_PACK">O XRecomp não preparou este jogo: prepare aqui, ou prepare no XRecomp e abra este app de novo.</string>
+    <string name="HANDOVER_REFUSED">O XRecomp não entregou o jogo preparado dele (%1$s): prepare aqui.</string>
+    <string name="HANDOVER_UNFIT">O jogo preparado do XRecomp foi feito para outra versão deste app: prepare aqui, ou crie este app de novo a partir do XRecomp.</string>
+    <string name="HANDOVER_OTHER_XBE">O XRecomp preparou outra versão deste disco: prepare aqui.</string>
+    <string name="HANDOVER_NO_SPACE">Espaço insuficiente para copiar o jogo preparado do XRecomp (%1$s necessários): libere espaço e abra este app de novo, ou prepare aqui.</string>
+    <string name="HANDOVER_FAILED">Copiar o jogo preparado do XRecomp falhou (%1$s): abra este app de novo para tentar outra vez, ou prepare aqui.</string>
+    <string name="DIRECT_WAIT">Deixando o jogo pronto…</string>
+    <string name="DIRECT_PREPARE_LEAVE">Uma vez, cerca de 20–30 min. Você pode sair do app: o jogo começa quando voltar.</string>
+    <string name="DIRECT_ACCESS_LINE">Permita o acesso aos arquivos para jogar a partir dos arquivos do seu jogo</string>
+    <string name="DIRECT_ACCESS">O XRecomp lê este jogo de %1$s. Com « Acesso a todos os arquivos », este app joga a partir de lá também, sem cópia.</string>
+    <string name="DIRECT_CHOOSE_LINE">Onde está o jogo?</string>
+    <string name="DIRECT_CHOOSE">Escolha a pasta ou a imagem de disco do jogo, uma vez.</string>
+    <string name="DIRECT_NOT_SHARED">O XRecomp guarda a própria cópia deste jogo, que este app não consegue ler: escolha a pasta ou a imagem de disco do jogo uma vez.</string>
+    <string name="DIRECT_ACCESS_REFUSED">Sem « Acesso a todos os arquivos » este app não consegue ler os arquivos que o XRecomp usa: escolha a pasta ou a imagem de disco do jogo uma vez (ela é copiada para este app).</string>
+    <string name="DIRECT_SOURCE_FAILED">Os arquivos que o XRecomp usa não puderam ser usados aqui: escolha a pasta ou a imagem de disco do jogo.</string>
+    <string name="DIRECT_SOURCE_GONE">O jogo não está mais em %1$s, onde o XRecomp o lia.</string>
+    <string name="DIRECT_SOURCE_NOT_USED">Os arquivos do jogo não puderam ser usados</string>
+    <string name="DIRECT_PACK_BAD">O jogo preparado não pôde ser carregado</string>
+    <string name="DIRECT_ENDED">O jogo terminou</string>
+    <string name="DIRECT_PREPARE_NOT_STARTED">A preparação não pôde começar</string>
+</resources>

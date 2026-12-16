@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="HOME_OTHER_XBE">Outra versão do jogo · prepare de novo</string>
+    <string name="HOME_OTHER_XBE_NOTE">Os arquivos deste jogo não são a versão da qual ele foi preparado (outra revisão ou região do disco). Prepare de novo para jogar; seus saves são mantidos.</string>
+    <string name="HOME_OLDER_TOOLKIT">Preparado por uma versão antiga do app</string>
+    <string name="HOME_RESUME_YES">Continua de onde você parou</string>
+    <string name="HOME_RESUME_PREPARE">Prepare de novo para continuar de onde parou</string>
+    <string name="HOME_RESUME_NOT_SAVED">Onde você parou não foi salvo · %1$s</string>
+    <string name="HOME_OLDER_TOOLKIT_NOTE">Esta atualização traduz os jogos melhor. Prepare de novo (%1$s) para receber as correções; até lá o jogo funciona como antes. Seus saves são mantidos.</string>
+    <string name="ENHANCEMENTS">Melhorias</string>
+    <string name="ENHANCEMENTS_DETAIL">Os mods que você ligou para %1$s, como imagem em tela larga ou um menu mais suave. Desligado, o jogo é preparado como está no disco. Vale na próxima preparação.</string>
+    <string name="ENHANCEMENTS_ON">Melhorias ligadas: a próxima preparação coloca os mods.</string>
+    <string name="ENHANCEMENTS_OFF">Melhorias desligadas: a próxima preparação deixa os mods de fora.</string>
+    <string name="HOME_ENHANCEMENTS_CHANGED">Melhorias mudaram · prepare de novo</string>
+    <string name="HOME_ENHANCEMENTS_CHANGED_NOTE">A configuração de Melhorias não é aquela com que o jogo foi preparado. Prepare de novo (%1$s) para aplicá-la; até lá o jogo funciona como foi preparado. Seus saves são mantidos.</string>
+</resources>

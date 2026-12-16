@@ -87,7 +87,7 @@ int host_shader_progress_text_at(uint64_t now_ms, char *out, size_t n)
         return 1;
     }
     if (live && last && now_ms >= last && now_ms - last < HOST_SHADER_PROGRESS_LINGER_MS) {
-        snprintf(out, n, "Shaders: compiling... (%u)", (unsigned)live);
+        snprintf(out, n, "Shaders: compilando... (%u)", (unsigned)live);
         return 1;
     }
     return 0;

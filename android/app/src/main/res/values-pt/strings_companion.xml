@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="PANEL_BACK">Back</string>
+    <string name="PANEL_START">Start</string>
+    <string name="PANEL_WHITE">White</string>
+    <string name="PANEL_BLACK">Black</string>
+    <string name="PANEL_HINT_SELECT">igual ao Select</string>
+    <string name="PANEL_HINT_START">igual ao Start</string>
+    <string name="PANEL_HINT_R1">igual ao R1</string>
+    <string name="PANEL_HINT_L1">igual ao L1</string>
+    <string name="PANEL_LAUNCHER">Tela inicial</string>
+    <string name="PANEL_SCREENSHOT">Captura de tela</string>
+    <string name="PANEL_PERF">Desempenho</string>
+    <string name="PANEL_SHARE_LOG">Compartilhar log</string>
+    <string name="PANEL_QUIT">Sair</string>
+    <string name="PANEL_HOLD">Segure 1 segundo</string>
+    <string name="PANEL_FPS">%1$s fps · %2$s ms</string>
+    <string name="PANEL_FPS_NONE">— fps</string>
+    <string name="PANEL_BATTERY">Bateria %1$s</string>
+    <string name="PANEL_PERF_LINE1">%1$s · %2$d desenhos por quadro</string>
+    <string name="PANEL_PERF_LINE2">Bateria %1$s °C · %2$s</string>
+    <string name="PANEL_SHOT_SAVED">Salvo %1$s</string>
+    <string name="PANEL_SHOT_NONE">Ainda nenhum quadro para salvar</string>
+    <string name="THERMAL_NONE">Frio</string>
+    <string name="THERMAL_LIGHT">Morno</string>
+    <string name="THERMAL_MODERATE">Quente, desacelerando</string>
+    <string name="THERMAL_SEVERE">Muito quente</string>
+    <string name="THERMAL_CRITICAL">Calor crítico</string>
+    <string name="THERMAL_EMERGENCY">Superaquecendo</string>
+    <string name="THERMAL_SHUTDOWN">Desligando</string>
+    <string name="PANEL_READY">Pronto para jogar</string>
+    <string name="PANEL_NO_GAME">Nenhum jogo configurado</string>
+    <string name="PANEL_HOLD_CANCEL">Segure para cancelar</string>
+    <string name="PANEL_PREPARE_DONE">Preparado</string>
+</resources>

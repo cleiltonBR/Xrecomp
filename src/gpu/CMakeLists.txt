@@ -25,7 +25,26 @@ if(NOT APPLE AND NOT ANDROID)
     endif()
 endif()
 
+# The hakuX renderer transplant's core (v24, third_party/hakux-hle,
+# GPL-3.0-or-later): Android only (the vendored code is Android-shaped:
+# log, system properties, hardware buffers), on by default there, with
+# its deps fetched pinned by hakux_deps.cmake. OFF (or elsewhere) keeps
+# the v23 shape: the tap + fallback, with only the shader generators
+# linked for the self-check.
+if(ANDROID)
+    set(_xbr_hakux_default ON)
+else()
+    set(_xbr_hakux_default OFF)
+endif()
+option(XBOXRECOMP_HAKUX "Build the vendored hakuX renderer core" ${_xbr_hakux_default})
+if(XBOXRECOMP_HAKUX AND ANDROID)
+    enable_language(CXX)   # glslang is C++
+    include(${CMAKE_CURRENT_SOURCE_DIR}/hakux_deps.cmake)
+endif()
+
 add_library(xbox_gpu STATIC
+    nv2a_hakux.c
+    nv2a_hakux_host.c
     nv2a_vk.c
     nv2a_gl.c
     nv2a_gl_context.c
@@ -36,10 +55,22 @@ add_library(xbox_gpu STATIC
 get_filename_component(XBOXRECOMP_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 target_include_directories(xbox_gpu PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/hakux-hle
     ${XBOXRECOMP_SRC_DIR}
     ${XBOXRECOMP_SRC_DIR}/kernel
 )
 target_link_libraries(xbox_gpu PUBLIC xbox_kernel)
+if(TARGET hakux_hle)
+    target_link_libraries(xbox_gpu PUBLIC hakux_hle)
+    target_compile_definitions(xbox_gpu PRIVATE XBOXRECOMP_HAKUX_CORE=1)
+    target_include_directories(xbox_gpu PRIVATE
+        ${XBOXRECOMP_HAKUX_XXHASH_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/hakux-hle/native/compat/glib)
+else()
+    target_sources(xbox_gpu PRIVATE
+        ../../third_party/hakux-hle/hw/xbox/hle/shader/ff_gen.c
+        ../../third_party/hakux-hle/hw/xbox/hle/shader/psh.c)
+endif()
 # The shader badge's counter (XBA-314): the warm-up and the programs compiled report into it.
 include(${XBOXRECOMP_SRC_DIR}/platform/host_shader_progress.cmake)
 # Threads: the shader worker (XBA-310), which compiles programs off the draw path in a shared context.

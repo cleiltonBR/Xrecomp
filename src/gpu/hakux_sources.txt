@@ -1,0 +1,12 @@
+# The pinned third-party sources of the hakuX renderer transplant (v24),
+# fetched by src/gpu/hakux_deps.cmake the way src/framegen fetches LSFG's.
+# Revisions are hakuX's own (android/README.md + .github/workflows/
+# build-hakux.yml at a6183db): volk 1.4.304, glslang 16.1.0,
+# nv2a_vsh_cpu 561fe80da57a881f89000256b459440c0178a7ce; xxhash is the
+# single header pb/pbdraw.c hashes spans with (hakuX takes FEX's copy;
+# v0.8.3 is the release that copy tracks). GitHub's archive of a tag or
+# commit; the SHA-256 is of that .tar.gz. One line each: name sha256 url.
+volk ab3d4a8ccaeb32652259cdd008399504a41792675b0421d90b67729ee274746f https://codeload.github.com/zeux/volk/tar.gz/refs/tags/1.4.304
+glslang 32c605822ed63a0cdc2d24f318c3d912fa14e58573aff1d8eac0cf69f1a6b6d2 https://codeload.github.com/KhronosGroup/glslang/tar.gz/refs/tags/16.1.0
+nv2a_vsh_cpu a55691a57606047504f79067ba144c7ec3ce847c960c6792a6cf30aa4421e72d https://codeload.github.com/xemu-project/nv2a_vsh_cpu/tar.gz/561fe80da57a881f89000256b459440c0178a7ce
+xxhash aae608dfe8213dfd05d909a57718ef82f30722c392344583d3f39050c7f29a80 https://codeload.github.com/Cyan4973/xxHash/tar.gz/refs/tags/v0.8.3

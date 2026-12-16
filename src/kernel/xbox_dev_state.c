@@ -38,10 +38,32 @@ int xbox_Nv2aStateRestore(XdsReader *r, uint32_t version)
     return !r->err;
 }
 
+/* The transplanted hakuX renderer (v25) keeps its decoder state in
+ * its own optional section: empty while it is not drawing, skipped
+ * (logged) on a load where it is not drawing, so states move between
+ * renderers. Weak: builds without the adapter capture empty. */
+__attribute__((weak)) extern int nv2a_hakux_state_capture(XdsWriter *);
+__attribute__((weak)) extern int nv2a_hakux_state_restore(XdsReader *,
+                                                           uint32_t);
+static int hakux_capture(XdsWriter *w)
+{
+    return nv2a_hakux_state_capture ? nv2a_hakux_state_capture(w) : 1;
+}
+static int hakux_restore(XdsReader *r, uint32_t version)
+{
+    if (!nv2a_hakux_state_restore) {
+        fprintf(stderr, "  [STATE] HAKUX: section skipped (no adapter"
+                        " in this binary, %zu bytes)\n", r->len);
+        return 1;
+    }
+    return nv2a_hakux_state_restore(r, version);
+}
+
 static const XdsSection k_sections[] = {
     { XDS_TAG_NV2A, XDS_NV2A_VERSION, "NV2A", xbox_Nv2aStateCapture, xbox_Nv2aStateRestore },
     { XDS_TAG_APU,  XDS_APU_VERSION,  "APU",  mcpx_apu_state_capture, mcpx_apu_state_restore },
     { XDS_TAG_USB,  XDS_USB_VERSION,  "USB",  xbox_OhciStateCapture, xbox_OhciStateRestore },
+    { XDS_TAG_HAKUX, 1,               "HAKUX", hakux_capture, hakux_restore },
 };
 
 const XdsSection *xbox_DevStateSections(int *count)

@@ -53,6 +53,7 @@ extern "C" {
 #define XDS_TAG_NV2A XDS_TAG('N', 'V', '2', 'A')
 #define XDS_TAG_APU  XDS_TAG('A', 'P', 'U', ' ')
 #define XDS_TAG_USB  XDS_TAG('U', 'S', 'B', ' ')
+#define XDS_TAG_HAKUX XDS_TAG('H', 'A', 'K', 'U')
 
 /* ---- byte buffer -------------------------------------------------------------------------------------- */
 

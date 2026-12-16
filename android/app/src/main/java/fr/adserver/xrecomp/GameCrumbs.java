@@ -53,13 +53,16 @@ final class GameCrumbs {
 
     // ---- The run -----------------------------------------------------------------------------------------------
 
-    /** RECOMP_GPU's spelling: the CPU or the GL renderer, else auto. */
+    /** RECOMP_GPU's spelling: the CPU, GL or Vulkan renderer, else auto. */
     static String renderer(String gpu) {
         if (gpu == null || gpu.trim().isEmpty())
             return "auto";
-        switch (gpu.trim()) {
+        switch (gpu.trim().toLowerCase(java.util.Locale.ROOT)) {
         case "0": return "cpu";
         case "1": return "gl";
+        case "vulkan":
+        case "vk": return "vulkan";
+        case "vulkan-hakux": return "vulkan-hakux";
         default: return "other";
         }
     }
@@ -72,10 +75,15 @@ final class GameCrumbs {
 
     /** A new run: the ring starts again, then the mods it plays with (a count), if any. */
     static void start(Context c, Console con, GameSettings.Env env, int pads, int mods) {
+        start(c, con, env, pads, mods, env == null ? null : env.value("RECOMP_GPU"));
+    }
+
+    /** As above, with the effective RECOMP_GPU (the game's own over Settings'), which env alone does not hold. */
+    static void start(Context c, Console con, GameSettings.Env env, int pads, int mods, String gpu) {
         String up = env == null ? null : env.value(ConsoleVideo.ENV_UPSCALE);
         if (up == null && env != null)
             up = env.value("RECOMP_GPU_SCALE");
-        Breadcrumbs.startRun(c, startData(con, env == null ? null : env.value("RECOMP_GPU"), up, pads));
+        Breadcrumbs.startRun(c, startData(con, gpu, up, pads));
         if (mods > 0)
             Breadcrumbs.add(c, "mod", "state", "on", "count", String.valueOf(Math.min(mods, 99)));
     }

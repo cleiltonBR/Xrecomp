@@ -48,6 +48,8 @@ macos/build/
 
 # Frame generation tarballs fetched by src/framegen/lsfg_sources.cmake (XBA-187)
 third_party/lsfg-sources/
+# hakuX transplant tarballs fetched by src/gpu/hakux_deps.cmake (v24)
+third_party/hakux-deps/
 
 # Device profiles (tools/android/profile.sh): they hold a title's compiled code
 xrecomp-profiles/

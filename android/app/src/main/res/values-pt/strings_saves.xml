@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="SAVES_EXPORT">Exportar saves</string>
+    <string name="SAVES_EXPORT_ALL">Exportar todos os saves</string>
+    <string name="SAVES_EXPORT_DETAIL">Grava seus saves em um arquivo zip que você escolhe: uma pasta, um pendrive ou um drive na nuvem como o Google Drive. Importe aqui ou em outro aparelho.</string>
+    <string name="SAVES_IMPORT">Importar saves</string>
+    <string name="SAVES_IMPORT_DETAIL">Restaura saves de um arquivo zip feito por Exportar saves. Cada jogo do arquivo recebe os saves de volta; os que ele tinha são guardados à parte. Um jogo desses saves que estiver rodando é fechado antes.</string>
+    <plurals name="SAVES_GAMES">
+        <item quantity="one">%d jogo</item>
+        <item quantity="other">%d jogos</item>
+    </plurals>
+    <string name="SAVES_NONE">Ainda não há saves para exportar.</string>
+    <string name="SAVES_EXPORT_LOST">A exportação foi interrompida e nada foi gravado. Exporte de novo.</string>
+    <string name="SAVES_EXPORTING">Exportando saves</string>
+    <string name="SAVES_IMPORTING">Importando saves</string>
+    <plurals name="SAVES_EXPORTED">
+        <item quantity="one">Saves de %1$d jogo gravados em %2$s.</item>
+        <item quantity="other">Saves de %1$d jogos gravados em %2$s.</item>
+    </plurals>
+    <plurals name="SAVES_IMPORTED">
+        <item quantity="one">Saves de %d jogo restaurados.</item>
+        <item quantity="other">Saves de %d jogos restaurados.</item>
+    </plurals>
+    <string name="SAVES_NOT_AN_ARCHIVE">%s não é um arquivo de saves feito pelo XRecomp.</string>
+    <string name="CLOUD_TITLE">Saves na nuvem</string>
+    <string name="CLOUD_ROW_DETAIL">Mantém seus saves no seu Google Drive e sincronizados entre seus aparelhos: XRecomp, o app próprio de um jogo, outro portátil.</string>
+    <string name="CLOUD_UNAVAILABLE">Não nesta build</string>
+    <string name="CLOUD_UNAVAILABLE_DETAIL">Esta build do XRecomp foi feita sem o login do Google que os saves na nuvem precisam. As versões lançadas têm. Exportar saves ainda funciona: escolha o Google Drive como lugar para gravar o arquivo.</string>
+    <plurals name="CLOUD_CONFLICTS_N">
+        <item quantity="one">%d jogo para conferir</item>
+        <item quantity="other">%d jogos para conferir</item>
+    </plurals>
+    <string name="CLOUD_CONFLICT_BADGE">Os dois mudaram</string>
+    <string name="CLOUD_CODE">Código: %s</string>
+    <string name="CLOUD_CODE_DETAIL">Em um celular ou computador, abra %1$s e digite %2$s, depois escolha sua conta do Google e permita o XRecomp. Esta tela continua sozinha. A copia o código.</string>
+    <string name="CLOUD_WAITING">Aguardando…</string>
+    <string name="CLOUD_OPEN_HERE">Abrir %s neste aparelho</string>
+    <string name="CLOUD_OPEN_HERE_DETAIL">Abre a página em um navegador aqui, com o código copiado: cole lá e depois volte.</string>
+    <string name="CLOUD_CONNECT">Conectar o Google Drive</string>
+    <string name="CLOUD_CONNECT_DETAIL">Faz login com um código que você digita em google.com/device. O XRecomp só recebe uma pasta oculta própria no seu Drive: ele não consegue ver seus arquivos, e a pasta dele não aparece entre eles.</string>
+    <string name="CLOUD_CONNECTING">Perguntando ao Google…</string>
+    <string name="CLOUD_ACCOUNT">Conta do Google</string>
+    <string name="CLOUD_ACCOUNT_DETAIL">Aperte A duas vezes para desconectar. Seus saves ficam neste aparelho e no seu Drive.</string>
+    <string name="CLOUD_SYNC_NOW">Sincronizar agora</string>
+    <string name="CLOUD_SYNC_NOW_DETAIL">Envia os saves que mudaram aqui e traz de volta os que mudaram em outro aparelho. Um jogo cujos saves mudaram dos dois lados espera você escolher.</string>
+    <string name="CLOUD_SYNCING">Sincronizando…</string>
+    <string name="CLOUD_NEVER">Nunca</string>
+    <string name="CLOUD_LAST_ERROR">Último problema: %s</string>
+    <string name="CLOUD_AUTO">Sincronizar automaticamente</string>
+    <string name="CLOUD_AUTO_DETAIL">Ligado: cada vez que você volta ao XRecomp, e antes de um jogo começar (os saves mais novos dele da nuvem primeiro). Sem conexão, os jogos começam do mesmo jeito.</string>
+    <string name="CLOUD_AUTO_ON">Os saves sincronizam automaticamente</string>
+    <string name="CLOUD_AUTO_OFF">Os saves só sincronizam com Sincronizar agora</string>
+    <string name="CLOUD_CONFLICTS">Mudaram dos dois lados</string>
+    <string name="CLOUD_CONFLICT_DETAIL">Os saves dele mudaram neste aparelho e em outro desde a última sincronização. Escolha quais manter: os outros são guardados à parte neste aparelho.</string>
+    <string name="CLOUD_KEEP_DEVICE">Manter os saves deste aparelho</string>
+    <string name="CLOUD_KEEP_CLOUD">Usar os saves da nuvem</string>
+    <string name="CLOUD_DISCONNECT_CONFIRM">Aperte A de novo em 5 segundos para desconectar sua conta do Google.</string>
+    <string name="CLOUD_DISCONNECTED">Desconectado. Seus saves continuam aqui e no seu Drive.</string>
+    <string name="CLOUD_OFFLINE">Não foi possível alcançar o Google. Confira a conexão e tente de novo.</string>
+    <string name="CLOUD_CONNECTED">Conectado como %s. Sincronizando seus saves…</string>
+    <string name="CLOUD_DENIED">Login do Google recusado: nada conectado.</string>
+    <string name="CLOUD_EXPIRED">O código expirou. Conecte de novo para receber um novo.</string>
+    <string name="CLOUD_SIGNIN_FAILED">O login do Google falhou: %s</string>
+    <string name="CLOUD_CODE_COPIED">Código %s copiado.</string>
+    <string name="CLOUD_NO_BROWSER">Sem navegador aqui: abra a página em um celular ou computador.</string>
+    <string name="CLOUD_SIGNED_OUT">Saves na nuvem: o Google desconectou você. Conecte de novo em Armazenamento › Saves na nuvem.</string>
+    <plurals name="CLOUD_CONFLICT_NOTE">
+        <item quantity="one">Saves na nuvem: %d jogo mudou aqui e em outro aparelho. Escolha em Saves na nuvem.</item>
+        <item quantity="other">Saves na nuvem: %d jogos mudaram aqui e em outro aparelho. Escolha em Saves na nuvem.</item>
+    </plurals>
+    <string name="CLOUD_FAILED">A sincronização falhou: %s</string>
+    <string name="CLOUD_UP_TO_DATE">Saves atualizados.</string>
+    <string name="CLOUD_SYNCED">Saves sincronizados: %1$d enviados, %2$d trazidos de volta.</string>
+    <plurals name="CLOUD_DOWNLOADED">
+        <item quantity="one">Saves mais novos de %d jogo trazidos de volta da nuvem.</item>
+        <item quantity="other">Saves mais novos de %d jogos trazidos de volta da nuvem.</item>
+    </plurals>
+    <string name="CLOUD_CHECKING">Conferindo saves na nuvem…</string>
+</resources>

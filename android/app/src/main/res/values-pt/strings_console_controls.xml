@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="CC_CONSOLE_GBA">Game Boy Advance</string>
+    <string name="CC_CONSOLE_PS1">PlayStation</string>
+    <string name="CC_CONSOLE_N64">Nintendo 64</string>
+    <string name="CC_CONSOLE_GC">GameCube</string>
+    <string name="CC_CONSOLE_X360">Xbox 360</string>
+    <string name="CC_LB">LB</string>
+    <string name="CC_RB">RB</string>
+    <string name="CC_A">A</string>
+    <string name="CC_B">B</string>
+    <string name="CC_L">L</string>
+    <string name="CC_R">R</string>
+    <string name="CC_Z">Z</string>
+    <string name="CC_X">X</string>
+    <string name="CC_Y">Y</string>
+    <string name="CC_START">Start</string>
+    <string name="CC_SELECT">Select</string>
+    <string name="CC_CROSS">Cruz</string>
+    <string name="CC_CIRCLE">Círculo</string>
+    <string name="CC_SQUARE">Quadrado</string>
+    <string name="CC_TRIANGLE">Triângulo</string>
+    <string name="CC_L1">L1</string>
+    <string name="CC_R1">R1</string>
+    <string name="CC_L2">L2</string>
+    <string name="CC_R2">R2</string>
+    <string name="CC_L3">L3 (clique do analógico esquerdo)</string>
+    <string name="CC_R3">R3 (clique do analógico direito)</string>
+    <string name="CC_C_UP">C para cima</string>
+    <string name="CC_C_DOWN">C para baixo</string>
+    <string name="CC_C_LEFT">C para a esquerda</string>
+    <string name="CC_C_RIGHT">C para a direita</string>
+    <string name="CC_GROUP_C">Botões C</string>
+    <string name="CC_STICK">Analógico</string>
+    <string name="CC_MAIN_STICK">Analógico de controle</string>
+    <string name="CC_C_STICK">Analógico C</string>
+    <string name="CC_GROUP_STICK">Analógico</string>
+    <string name="CC_SCOPE">Mapeamento para</string>
+    <string name="CC_SCOPE_CONSOLE">Todos os jogos de %1$s</string>
+    <string name="CC_SCOPE_GAME">Só este jogo</string>
+    <string name="CC_SCOPE_DETAIL">Todos os jogos de %1$s compartilham um mapeamento. Só este jogo: uma cópia só para este jogo, mudada sem tocar nos outros; voltar para todos os jogos a descarta.</string>
+    <string name="CC_LEAD">O que o jogo de %1$s recebe do seu controle. Esquerda e direita mudam o botão, Y volta aos usuais. A tela inicial e o menu do jogo mantêm os botões usuais; o controle na tela nunca é remapeado.</string>
+    <string name="CC_RANGE">Alcance do analógico</string>
+    <string name="CC_RANGE_DETAIL">Até onde o analógico do jogo vai no curso total do seu analógico; um analógico de N64 de verdade chega a cerca de 80. Usual: 80.</string>
+    <string name="CC_DEADZONE">Zona morta</string>
+    <string name="CC_DEADZONE_DETAIL" formatted="false">Quanto seu analógico se move antes de o jogo ver. Aumente se um personagem andar sozinho. Usual: 8 %.</string>
+    <string name="CC_RUNTIME_DEFAULT">Usual</string>
+    <string name="CC_RESET_DETAIL">Todos os botões de %1$s de volta ao lugar usual (para %2$s).</string>
+    <string name="CC_TOUCH_DETAIL">Os botões próprios do %1$s na tela do jogo, nunca remapeados. Sem um controle: mostrado enquanto nenhum controle está conectado, escondido assim que um é usado. O menu dentro do jogo mostra ou esconde durante a sessão. Nunca na tela de cima de um portátil enquanto a tela de baixo mostra o painel.</string>
+    <string name="CC_GAME_MAP_ON">Este jogo tem o próprio mapeamento.</string>
+    <string name="MENU_TOUCH">Controle na tela</string>
+    <string name="MENU_TOUCH_SHOWN">Mostrado</string>
+    <string name="MENU_TOUCH_HIDDEN">Escondido</string>
+</resources>

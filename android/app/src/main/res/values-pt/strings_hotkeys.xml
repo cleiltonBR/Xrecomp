@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="HK_GROUP">Teclas de atalho</string>
+    <string name="HK_FF_HOLD">Avanço rápido (segurar)</string>
+    <string name="HK_FF_TOGGLE">Avanço rápido ligado / desligado</string>
+    <string name="HK_QSAVE">Salvar rápido</string>
+    <string name="HK_QLOAD">Carregar rápido</string>
+    <string name="HK_SLOT_NEXT">Próximo slot rápido</string>
+    <string name="HK_SLOT_PREV">Slot rápido anterior</string>
+    <string name="HK_REWIND">Voltar no tempo (segurar)</string>
+    <string name="HK_MENU">Menu do jogo (segurar ½ s)</string>
+    <string name="HK_NONE">Nenhuma</string>
+    <string name="HK_PRESS">Aperte os botões…</string>
+    <string name="HK_CAPTURE_NOTE">%1$s: segure um botão e aperte um segundo, ou aperte um sozinho (5 s)</string>
+    <string name="HK_CAPTURED">%1$s: %2$s</string>
+    <string name="HK_CAPTURE_CANCELLED">Nada mudou</string>
+    <string name="HK_DETAIL">%1$s está em %2$s. Aperte A e depois os botões: segure um (o modificador, como Select) e aperte um segundo, ou aperte um sozinho. Esquerda e direita desligam ou voltam ao usual. Os botões dele chegam ao jogo como nada enquanto a combinação está segurada; cada um sozinho ainda chega ao jogo.</string>
+    <string name="HK_DETAIL_MENU">%1$s: %2$s, segurado por meio segundo; o jogo ainda recebe os botões. Guide, Back e deslizar da borda esquerda também abrem o menu.</string>
+    <string name="HK_DETAIL_SCOPE">As teclas de atalho valem para todos os jogos de todos os consoles, ou só para este jogo quando os controles dele estão em « Só este jogo ».</string>
+    <string name="HK_VALUE_CONFLICT">%1$s · conflito</string>
+    <string name="HK_SHARED">Mesmos botões que: %1$s. Os dois aconteceriam.</string>
+    <string name="HK_GAME_NEEDS">O jogo usa %1$s: com esta tecla de atalho definida, apertá-lo faz a tecla de atalho em vez disso. Adicione um modificador (segure Select primeiro).</string>
+    <string name="HK_RESET">Restaurar teclas de atalho</string>
+    <string name="HK_RESET_DETAIL">Todas as teclas de atalho de volta às combinações usuais: Select + R2 segurado avança rápido, Select + L2 segurado volta no tempo, Select + R1 salva rápido, Select + L1 carrega rápido, Select + Start segurado abre o menu do jogo.</string>
+    <string name="HK_RESET_DONE">Teclas de atalho de volta às usuais</string>
+    <string name="HK_SLOT_EVENT">Slot rápido: %1$d</string>
+</resources>

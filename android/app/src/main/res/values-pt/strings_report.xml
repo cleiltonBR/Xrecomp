@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="REPORT_PROBLEM">Relatar um problema</string>
+    <string name="REPORT_PROBLEM_DETAIL">Tela preta, imagem quebrada, sem som: diga em uma linha. Vai para os desenvolvedores do XRecomp com o log do último jogo e os últimos eventos dele, depois que você vir o que será enviado e escolher Enviar.</string>
+    <string name="REPORT_PROBLEM_HINT">O que deu errado? (uma linha)</string>
+    <string name="REPORT_PROBLEM_TEXT">O que deu errado</string>
+    <string name="REPORT_PROBLEM_TEXT_NONE">Obrigatório: toque para escrever</string>
+    <string name="REPORT_PROBLEM_SHOT">Adicionar uma captura de tela</string>
+    <string name="REPORT_PROBLEM_SHOT_SUB">A imagem do jogo, mostrada abaixo antes de qualquer coisa sair</string>
+    <string name="REPORT_PROBLEM_SHOT_NONE">Nenhuma imagem do jogo para adicionar</string>
+    <string name="REPORT_PROBLEM_SHOT_TAKING">Capturando a imagem…</string>
+    <string name="REPORT_PROBLEM_PREPARING">Reunindo o log…</string>
+    <string name="REPORT_PROBLEM_EXPLAIN">Enviado só se você escolher Enviar: sua linha, o log do jogo e os últimos eventos dele (sem nomes, só o que foi feito), sem pastas, endereços ou links. Sem dados do jogo, sem conta, sem e-mail.</string>
+    <string name="REPORT_PROBLEM_NO_TEXT">Escreva primeiro o que deu errado.</string>
+    <string name="REPORT_PROBLEM_RUNNING">Um jogo está rodando: use Relatar um problema no menu dele.</string>
+    <string name="BENCH">Benchmark</string>
+    <string name="BENCH_EXPLAIN">Joga 60 s sem tocar nos controles e depois mostra a taxa de quadros. Nada é enviado a menos que você escolha Enviar.</string>
+    <string name="BENCH_FROM_STATE">Do seu save state mais novo (%1$s)</string>
+    <string name="BENCH_FROM_BOOT">Sem save state: o jogo reinicia e é medido desde a abertura</string>
+    <string name="BENCH_START">Começar</string>
+    <string name="BENCH_RUNNING">Benchmark: 60 s, sem tocar nos controles</string>
+    <string name="BENCH_NO_FIGURES">Benchmark: sem números (o jogo não rodou)</string>
+    <string name="BENCH_SEND_EXPLAIN">Enviar entrega aos desenvolvedores este resultado: os tempos de quadro, a chave e o console do jogo, o aparelho, o Android e a versão do app. Sem nome, sem dados do jogo.</string>
+    <string name="BENCH_SEND">Enviar o resultado</string>
+    <string name="BENCH_NOT_SENT">Não foi possível enviar o resultado.</string>
+</resources>

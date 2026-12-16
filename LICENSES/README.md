@@ -36,3 +36,4 @@ in NOTICE. Their binary distribution requires the licence text to travel with th
 | `Zlib-DXVK.txt` | DXVK v2.6.2's DXBC compiler (`libxba_import.so`: translates the player's Lossless.dll shaders), and `src/framegen/dxvk_shim/` (a DXVK derivative), verbatim `LICENSE` of DXVK |
 | `BSD-3-Clause-xenia.txt` | Xenia's Xenos tiled texture addressing, followed closely in `consoles/x360/runtime/xenos_gl.c` (`libmain.so`: the Xbox 360 renderer), verbatim licence |
 | `MIT-Khronos-SPIRV-Headers.txt` | SPIRV-Headers (DXVK's `include/spirv`, in the DXBC translator of `libxba_import.so`), verbatim `LICENSE` |
+| `GPL-3.0.txt` | hakuX (the Vulkan renderer `src/gpu/nv2a_vk.c` is adapted from, GPL-3.0-or-later; see NOTICE), verbatim GNU General Public License v3 |

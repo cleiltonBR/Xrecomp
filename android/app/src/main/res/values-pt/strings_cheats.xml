@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="CHEATS">Cheats</string>
+    <string name="CHEATS_LIVE">As mudanças valem na hora</string>
+    <string name="CHEATS_NONE">Ainda nenhum código de cheat</string>
+    <string name="CHEATS_ADD">Adicionar um código</string>
+    <string name="CHEATS_DELETE">Excluir um código</string>
+    <string name="CHEATS_DELETE_ARM">A de novo para excluir</string>
+    <string name="CHEATS_DELETED">Excluído: %1$s</string>
+    <string name="CHEATS_ADDED">Adicionado: %1$s</string>
+    <string name="CHEATS_SAVE_FAILED">Os cheats não puderam ser salvos</string>
+    <string name="CHEATS_COUNT">%1$d ligados de %2$d</string>
+    <string name="CHEATS_DETAIL">Os códigos de cheat deste jogo: códigos GameShark, Action Replay e CodeBreaker (GBA), códigos GameShark (PS1, N64), códigos de memória do Xbox (TAAAAAAA VVVVVVVV: 0, 1, 2 escrevem 8, 16, 32 bits; 4, 5, 6 executam a linha seguinte se o valor conferir) ou ENDEREÇO:VALOR. Ligue ou desligue cada um, adicione ou exclua um; um jogo rodando aceita a mudança na hora (o menu dentro do jogo tem a mesma página).</string>
+    <string name="CHEATS_ADD_TITLE">Adicionar um código de cheat</string>
+    <string name="CHEATS_NAME_HINT">Nome (ex.: Vidas infinitas)</string>
+    <string name="CHEATS_CODE_HINT">Código: uma linha por linha de código, ex.: 8003A2C4 0063</string>
+    <string name="CHEATS_CODE_HINT_XBOX">Código: uma linha por linha de código, ex.: 2001A2B4 0000270F</string>
+    <string name="CHEATS_DEFAULT_NAME">Cheat %1$d</string>
+    <string name="CHEATS_OK">Adicionar</string>
+    <string name="CHEATS_CANCEL">Cancelar</string>
+    <string name="CHEATS_DONE">Pronto</string>
+    <string name="CHEATS_DELETE_TITLE">Excluir qual código?</string>
+    <string name="CHEATS_P_EMPTY">Digite um código primeiro.</string>
+    <string name="CHEATS_P_NOT_HEX">Um código é feito de dígitos hexadecimais (0-9, A-F).</string>
+    <string name="CHEATS_P_SHAPE_GBA">Cada linha: AAAAAAAA VVVVVVVV, AAAAAAAA VVVV ou ENDEREÇO:VALOR.</string>
+    <string name="CHEATS_P_SHAPE">Cada linha: AAAAAAAA VVVV (GameShark) ou ENDEREÇO:VALOR.</string>
+    <string name="CHEATS_P_SHAPE_XBOX">Cada linha: TAAAAAAA VVVVVVVV (T: 0, 1, 2 escrevem; 4, 5, 6 testam, depois uma linha) ou ENDEREÇO:VALOR.</string>
+    <string name="CHEATS_P_SHAPE_GC">Cada linha: AAAAAAAA VVVVVVVV (Action Replay ou Gecko) ou ENDEREÇO:VALOR.</string>
+    <string name="CHEATS_P_ENCRYPTED">Códigos Action Replay criptografados (XXXX-XXXX-XXXXX) não são suportados: digite o código descriptografado (AAAAAAAA VVVVVVVV).</string>
+    <string name="CHEATS_P_TOO_LONG">Este código é longo demais.</string>
+    <string name="CHEATS_P_SHAPE_X360">Cada linha: ENDEREÇO VALOR ou ENDEREÇO:VALOR (uma escrita bruta de 32 bits, big-endian; só dados).</string>
+</resources>
