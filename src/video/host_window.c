@@ -709,8 +709,8 @@ static unsigned ov_program(void)
 /* Text pixels (0xAARRGGBB, w x h, row 0 at the top) into *tex (made the first time, uploaded when serial is not
  * *tex_serial), drawn k drawable pixels per text pixel with its top left at (x, top) counted from the drawable's top
  * left (dh high). */
-static void ov_blit(unsigned *tex, unsigned *tex_serial, const uint32_t *px, int w, int h, unsigned serial, int x,
-                    int top, int k, int dh)
+static void ov_blit_f(unsigned *tex, unsigned *tex_serial, const uint32_t *px, int w, int h, unsigned serial,
+                      int x, int top, float scale, int dh, int linear)
 {
     if (!ov_program())
         return;
@@ -731,7 +731,9 @@ static void ov_blit(unsigned *tex, unsigned *tex_serial, const uint32_t *px, int
         s_gl.TexImage2D(XGL_TEXTURE_2D, 0, (int)XGL_RGBA8, w, h, 0, XGL_RGBA, XGL_UNSIGNED_BYTE, px);
         *tex_serial = serial;
     }
-    s_gl.Viewport(x, dh - top - h * k, w * k, h * k);
+    s_gl.TexParameteri(XGL_TEXTURE_2D, XGL_TEXTURE_MIN_FILTER, linear ? XGL_LINEAR : XGL_NEAREST);
+    s_gl.TexParameteri(XGL_TEXTURE_2D, XGL_TEXTURE_MAG_FILTER, linear ? XGL_LINEAR : XGL_NEAREST);
+    s_gl.Viewport(x, dh - top - (int)(h * scale + 0.5f), (int)(w * scale + 0.5f), (int)(h * scale + 0.5f));
     s_gl.Enable(XGL_BLEND);
     s_gl.BlendFunc(XGL_SRC_ALPHA, XGL_ONE_MINUS_SRC_ALPHA);
     s_gl.UseProgram(s_ov_prog);
@@ -743,12 +745,18 @@ static void ov_blit(unsigned *tex, unsigned *tex_serial, const uint32_t *px, int
     s_gl.Disable(XGL_BLEND);
 }
 
+static void ov_blit(unsigned *tex, unsigned *tex_serial, const uint32_t *px, int w, int h, unsigned serial, int x,
+                    int top, int k, int dh)
+{
+    ov_blit_f(tex, tex_serial, px, w, h, serial, x, top, (float)k, dh, 0);
+}
+
 /* The overlay over the picture just drawn: new figures every 500 ms, the text's texture uploaded when it changed,
  * about dh / 320 pixels per font pixel (as the Xbox window), in the drawable's top left corner. Returns its bottom,
  * counted from the drawable's top (0: no overlay). */
 static int overlay_draw(int dw, int dh)
 {
-    int w = 0, h = 0, k;
+    int w = 0, h = 0;
     unsigned serial = 0;
     const uint32_t *px;
     uint64_t now_ms;
@@ -763,11 +771,18 @@ static int overlay_draw(int dw, int dh)
     px = perf_overlay_pixels(&w, &h, &serial);
     if (!px)
         return 0;
-    k = dh / 320 > 1 ? dh / 320 : 1;
-    if (w * k > dw)
-        k = 1;
-    ov_blit(&s_ov_tex, &s_ov_serial, px, w, h, serial, k, k, k, dh);
-    return s_ov_failed ? 0 : k + h * k;
+    /* v33: the plate is rendered at final size with anti-aliased letters;
+     * scale by height, linear filtering, a real margin from the corner
+     * (v32 sat 3 px from the top and read as clipped), never wider than
+     * the drawable. */
+    {
+        float scale = perf_overlay_scale_for_height(dh);
+        int margin = dh / 80 > 4 ? dh / 80 : 4;
+        if ((float)w * scale > dw - 2 * margin)
+            scale = (dw - 2 * margin) / (float)w;
+        ov_blit_f(&s_ov_tex, &s_ov_serial, px, w, h, serial, margin, margin, scale, dh, 1);
+        return s_ov_failed ? 0 : margin + (int)(h * scale + 0.5f);
+    }
 }
 
 /* The shader badge (XBA-314, perf_overlay_badge_*): "SHADERS 12/304" at the top left of the picture (vx, vy, vw x vh,

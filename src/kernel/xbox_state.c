@@ -1408,6 +1408,7 @@ int xbox_StateLoadFrozen(const uint8_t *blob, size_t n, uint32_t settle_ms, Xbox
     static XboxStateThread saved[XBOX_PARK_MAX_THREADS];
     static XboxResumePlan *plans[XBOX_PARK_MAX_THREADS];   /* threads re-entering the state's chain (XBA-294) */
     int pair[XBOX_PARK_MAX_THREADS];
+    int wake[XBOX_PARK_MAX_THREADS];   /* v33: in a kernel wait the load wakes (below) */
     XboxStateLoadStats local;
     XboxStateInfo info;
     XboxStateStats bst;
@@ -1464,10 +1465,18 @@ int xbox_StateLoadFrozen(const uint8_t *blob, size_t n, uint32_t settle_ms, Xbox
             }
             pair[k] = i;
             /* A kernel call must have returned (its bridge may hold host objects the load replaces); a host
-             * wait inside lifted code (XBA-251) touches nothing a load changes, so it may still be waiting. */
+             * wait inside lifted code (XBA-251) touches nothing a load changes, so it may still be waiting.
+             * v33: a thread in a wakeable kernel wait (NtWaitForSingleObjectEx and kin, sliced in
+             * kernel_sync.c) may also still be waiting: an event only another guest thread signals can
+             * never end while frozen, which refused every load in the v32 device test (thread 1006 in
+             * kernel call 234). It is woken to the end of its call below, after every precheck and the
+             * backup capture, and its registers are restored from the state before the thaw. */
+            wake[k] = recs[k].state == XBOX_PARK_WAITING && !recs[k].returned && !recs[k].reissue
+                   && recs[k].site == XBOX_PARK_SITE_KERNEL && xbox_ParkOrdinalWakeable(recs[k].ordinal);
             if (!(recs[k].state != XBOX_PARK_RUNNING && recs[k].returned)
                 && !(recs[k].state != XBOX_PARK_RUNNING && recs[k].reissue)
                 && !(recs[k].site != XBOX_PARK_SITE_KERNEL && recs[k].state != XBOX_PARK_RUNNING)
+                && !wake[k]
                 && pending < 0)
                 pending = k;
         }
@@ -1577,10 +1586,72 @@ int xbox_StateLoadFrozen(const uint8_t *blob, size_t n, uint32_t settle_ms, Xbox
         REASON(st->reason, "the NV2A poll thread did not stop within 2 s");
         return XBOX_STATE_EBUSY;
     }
+    /* v33: wake the threads still in a kernel wait to the end of their
+     * call (sliced waits, kernel_sync.c). Only now -- every precheck
+     * passed and the backup capture exists -- so a refusal above never
+     * disturbed them. They are held at their call's end by the freeze;
+     * their registers are restored from the state below (or from the
+     * backup if a section fails), so the fake wait return is never
+     * seen by the guest. */
+    st->woken = 0;
+    for (k = 0; k < nc; k++)
+        if (wake[k]) {
+            xbox_ParkAbandonWait(recs[k].slot);
+            st->woken++;
+        }
+    if (st->woken) {
+        uint64_t w0 = xbox_HostNowNs();
+        for (;;) {
+            int left = 0;
+            XboxParkRecord now[XBOX_PARK_MAX_THREADS];
+            int nn = xbox_ParkRecords(now, XBOX_PARK_MAX_THREADS), j;
+            for (k = 0; k < nc; k++) {
+                if (!wake[k])
+                    continue;
+                for (j = 0; j < nn && now[j].tid != recs[k].tid; j++)
+                    ;
+                if (j == nn || !(now[j].returned || now[j].reissue))
+                    left++;
+            }
+            if (!left)
+                break;
+            if (ms_since(w0) > 10000.0) {
+                fprintf(stderr, "  [STATE] load: %d woken thread(s) did not reach the end of their"
+                                " wait in 10 s; going on (their registers are restored anyway)\n", left);
+                break;
+            }
+            SwitchToThread();
+        }
+        for (k = 0; k < nc; k++)
+            if (wake[k])
+                xbox_ParkClearAbandonWait(recs[k].slot);   /* a thread that returned on its own must not keep the wake armed */
+        fprintf(stderr, "  [STATE] load: woke %d guest thread(s) out of a kernel wait"
+                        " (%.1f ms)\n", st->woken, ms_since(w0));
+    }
     rc = apply_sections(blob, n, why, sizeof why);
     if (rc != XBOX_STATE_OK) {
         char again[256];
         int rb = apply_sections(backup, bn, again, sizeof again);
+        /* v33: a woken thread's registers go back to the backup's, so
+         * it re-issues the wait it was in instead of seeing the fake
+         * return. */
+        if (st->woken) {
+            const uint8_t *bp;
+            size_t bl;
+            static XboxStateThread bthreads[XBOX_PARK_MAX_THREADS];
+            int nb = 0;
+            if (xbox_StateSection(backup, bn, XBOX_STATE_TAG_CPU, &bp, &bl, NULL) == XBOX_STATE_OK)
+                nb = xbox_StateCpuThreads(bp, bl, bthreads, XBOX_PARK_MAX_THREADS);
+            for (k = 0; k < nc; k++) {
+                int j;
+                if (!wake[k])
+                    continue;
+                for (j = 0; j < nb && bthreads[j].tid != (uint32_t)recs[k].tid; j++)
+                    ;
+                if (j < nb)
+                    (void)xbox_ParkRestoreThread(recs[k].slot, &bthreads[j].cpu, !bthreads[j].returned);
+            }
+        }
         REASON(st->reason, "%s (the state of before the load is back: %s)", why,
                rb == XBOX_STATE_OK ? "ok" : again);
         if (rb != XBOX_STATE_OK)

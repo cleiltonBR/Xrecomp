@@ -7748,9 +7748,15 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 
         s_sem_last = param;
         s_sem_seen = 1;
+        va = s_sem_va;
+        /* v33: a CAP_DRAW raw back end may queue the write on its
+         * decoder (written when the decoder reaches this point, after
+         * fencing everything before it) instead of the executor
+         * blocking in a drain at every release. */
+        if (va && nv2a_raw_semaphore_release(va, param))
+            return;
         nv2a_raw_sync_point(NV2A_RAW_SYNC_SEMAPHORE);   /* v25 fence drain */
         SEM_FENCE();
-        va = s_sem_va;
         if (va) {
             uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
             *(volatile uint32_t *)(mem + va) = param;
@@ -7963,8 +7969,14 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         int mode = zpass_mode();
         if (nv2a_raw_draws()) {
             /* v25: no zpass bridge to the raw renderer yet -- drain it,
-             * then answer ALWAYS (logged once), never a silent 0. */
+             * then answer ALWAYS (logged once), never a silent 0.
+             * v33: the answer may be queued on the raw decoder instead
+             * of draining here (same ordering guarantee). */
             static int said;
+            if (!s_gpu.zpass_count)
+                s_gpu.zpass_count = 1;
+            if (nv2a_raw_report(at, stamp, s_gpu.zpass_count))
+                break;
             nv2a_raw_sync_point(NV2A_RAW_SYNC_REPORT);
             if (!said) {
                 said = 1;

@@ -110,6 +110,7 @@ extern bool nc_pbd_state_load(NcRd *, unsigned);
 
 extern uint32_t xbox_ContiguousAllocatedBytes(void);
 extern ptrdiff_t xbox_GetMemoryOffset(void);
+extern uint32_t xbox_path_title_id(void) __attribute__((weak));
 
 #define RAM_BYTES (64u * 1024u * 1024u)
 
@@ -190,7 +191,8 @@ static void observe_offset(uint32_t method, uint32_t param)
 #define QUEUE_SIZE (1u << QUEUE_BITS)
 enum { Q_METHOD = 0, Q_MARKER = 1 };
 enum {
-    MK_IDLE = 1, MK_FENCE, MK_FLUSH, MK_DROP, MK_CAPTURE, MK_RESTORE
+    MK_IDLE = 1, MK_FENCE, MK_FLUSH, MK_DROP, MK_CAPTURE, MK_RESTORE,
+    MK_SEM, MK_REPORT   /* v33: async semaphore/report writes */
 };
 typedef struct MarkerAck {
     pthread_mutex_t mu;
@@ -217,8 +219,10 @@ typedef struct {
     void *ptr;                  /* RESTORE payload (owned) */
     size_t len;
     int used;
+    uint32_t va, value, count;  /* v33: MK_SEM / MK_REPORT */
+    uint64_t stamp;
 } MarkerPayload;
-#define MARKER_SLOTS 64
+#define MARKER_SLOTS 1024       /* v33: async sem/report markers in flight */
 static MarkerPayload s_marker_payload[MARKER_SLOTS];
 
 static QItem *s_queue;
@@ -242,6 +246,7 @@ static uint64_t s_dec_class[6];
 static uint64_t s_dec_methods, s_dec_runs, s_dec_run_words, s_dec_markers;
 static uint64_t s_wait_timeouts[8];     /* by NV2A_RAW_SYNC_* + state */
 static uint64_t s_get_drain_calls, s_get_drain_ms;  /* v30 GET drain */
+static uint64_t s_async_sem, s_async_report, s_async_fallback;  /* v33 */
 static uint64_t s_present_ok, s_present_no_front, s_present_stale,
                 s_present_sync_ok, s_present_sync_refused;
 static uint64_t s_present_stale_held, s_present_black_held,
@@ -463,6 +468,44 @@ static int queue_push_marker(int marker, MarkerAck *ack, void *ptr,
     return pushed;
 }
 
+/* v33: marker carrying a semaphore/report write for the decoder. */
+static int queue_push_write_marker(int marker, uint32_t va, uint32_t value,
+                                   uint64_t stamp, uint32_t count)
+{
+    QItem it;
+    uint32_t slot;
+    int pushed;
+    tap_flush();
+    pthread_mutex_lock(&s_q_mu);
+    for (slot = 0; slot < MARKER_SLOTS; slot++)
+        if (!s_marker_payload[slot].used)
+            break;
+    if (slot == MARKER_SLOTS) {
+        pthread_mutex_unlock(&s_q_mu);
+        return 0;               /* caller falls back to drain+write */
+    }
+    s_marker_payload[slot].ack = NULL;
+    s_marker_payload[slot].ptr = NULL;
+    s_marker_payload[slot].len = 0;
+    s_marker_payload[slot].va = va;
+    s_marker_payload[slot].value = value;
+    s_marker_payload[slot].stamp = stamp;
+    s_marker_payload[slot].count = count;
+    s_marker_payload[slot].used = 1;
+    pthread_mutex_unlock(&s_q_mu);
+    memset(&it, 0, sizeof it);
+    it.subch_kind = Q_MARKER << 8;
+    it.method = (uint32_t)marker;
+    it.param = slot;
+    pushed = queue_push(it, 1);
+    if (!pushed) {
+        pthread_mutex_lock(&s_q_mu);
+        s_marker_payload[slot].used = 0;
+        pthread_mutex_unlock(&s_q_mu);
+    }
+    return pushed;
+}
+
 /* Wait until everything queued so far is decoded (the fence drain).
  * Timeout ~2 s: log, count by reason, and go on -- fallback is a
  * launch decision, never a mid-game renderer swap. */
@@ -509,7 +552,8 @@ static void wait_decoded(int why)
 
 #if defined(XBOXRECOMP_HAKUX_CORE)
 static void decoder_marker(uint32_t method, MarkerAck *ack,
-                           void *ptr, size_t len)
+                           void *ptr, size_t len, const MarkerPayload *mp,
+                           int stale_gen)
 {
     s_dec_markers++;
     switch (method) {
@@ -521,6 +565,31 @@ static void decoder_marker(uint32_t method, MarkerAck *ack,
         hle_pbd_fence();
         hle_pb_tap_idle();
         break;
+    case MK_SEM:
+    case MK_REPORT: {
+        /* v33: the fence the guest synchronises with, written by the
+         * decoder when it reaches the point in the stream -- everything
+         * before it has been decoded/copied (the tap stream already
+         * fenced at the semaphore method itself). A marker queued
+         * before a save-state restore is stale: writing it would
+         * corrupt the restored guest, so it is dropped. */
+        uint8_t *mem;
+        if (stale_gen || !mp)
+            break;
+        hle_pbd_fence();
+        nv2a_hakux_host_epoch_advance(method == MK_SEM
+                                      ? NV2A_RAW_SYNC_SEMAPHORE
+                                      : NV2A_RAW_SYNC_REPORT);
+        mem = (uint8_t *)xbox_GetMemoryOffset();
+        if (method == MK_SEM) {
+            *(volatile uint32_t *)(mem + mp->va) = mp->value;
+        } else {
+            memcpy(mem + mp->va, &mp->stamp, 8);
+            memcpy(mem + mp->va + 8, &mp->count, 4);
+            memset(mem + mp->va + 12, 0, 4);
+        }
+        break;
+    }
     case MK_FLUSH:
         hle_pb_tap_idle();
         hle_pbd_park();
@@ -616,7 +685,8 @@ static void *decoder_main(void *arg)
                     && Q_KIND(it) == Q_METHOD) {
                 s_q_skipped_gen++;
             } else if (Q_KIND(it) == Q_MARKER) {
-                MarkerPayload mp = { NULL, NULL, 0, 0 };
+                MarkerPayload mp;
+                memset(&mp, 0, sizeof mp);
                 if (it.param < MARKER_SLOTS) {
                     pthread_mutex_lock(&s_q_mu);
                     mp = s_marker_payload[it.param];
@@ -625,7 +695,8 @@ static void *decoder_main(void *arg)
                 }
 #if defined(XBOXRECOMP_HAKUX_CORE)
                 if (s_drawing)
-                    decoder_marker(it.method, mp.ack, mp.ptr, mp.len);
+                    decoder_marker(it.method, mp.ack, mp.ptr, mp.len, &mp,
+                                   it.gen != __atomic_load_n(&s_q_gen, __ATOMIC_ACQUIRE));
                 else {
                     ack_signal(mp.ack, 1);
                     free(mp.ptr);
@@ -870,12 +941,16 @@ static void window_log(void)
      * deltas over the 10 s window give ms/flip with flips above. */
     fprintf(stderr,
         "  [GPUHAKUX3] perf(dec_busy_ms=%llu dec_idle_ms=%llu"
-        " wait_max_ms=%llu drain_max_ms=%llu queue_max_depth=%llu)\n",
+        " wait_max_ms=%llu drain_max_ms=%llu queue_max_depth=%llu"
+        " async_sem=%llu async_report=%llu async_fallback=%llu)\n",
         (unsigned long long)(s_perf_dec_busy_ns / 1000000ull),
         (unsigned long long)(s_perf_dec_idle_ns / 1000000ull),
         (unsigned long long)(s_perf_wait_max_ns / 1000000ull),
         (unsigned long long)(s_perf_drain_max_ns / 1000000ull),
-        (unsigned long long)s_q_max_depth);
+        (unsigned long long)s_q_max_depth,
+        (unsigned long long)s_async_sem,
+        (unsigned long long)s_async_report,
+        (unsigned long long)s_async_fallback);
     nv2a_hakux_host_log();
 }
 
@@ -982,6 +1057,44 @@ static void hakux_sync_point(int why)
     queue_push_marker(MK_FENCE, NULL, NULL, 0, 1);
     wait_decoded(why);
     nv2a_hakux_host_epoch_advance(why);
+}
+
+/* v33: async semaphore/report (see nv2a_raw_backend.h). The executor
+ * used to block in wait_decoded at every release/report -- 15.8 ms/flip
+ * of executor wait in the v32 gameplay window, ~11.7 of it semaphore+
+ * report -- while the decoder was the real bottleneck. Queue the write
+ * instead; the guest polls the word in parallel, exactly as with the
+ * real GPU. RECOMP_HAKUX_ASYNC_SEM=0 restores drain+write. */
+static int async_sem_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_HAKUX_ASYNC_SEM");
+        on = !(e && e[0] == '0' && !e[1]);
+    }
+    return on;
+}
+static int hakux_semaphore_release(uint32_t va, uint32_t value)
+{
+    if (!s_drawing || !async_sem_on())
+        return 0;
+    if (queue_push_write_marker(MK_SEM, va, value, 0, 0)) {
+        s_async_sem++;
+        return 1;
+    }
+    s_async_fallback++;
+    return 0;
+}
+static int hakux_report(uint32_t at, uint64_t stamp, uint32_t count)
+{
+    if (!s_drawing || !async_sem_on())
+        return 0;
+    if (queue_push_write_marker(MK_REPORT, at, 0, stamp, count)) {
+        s_async_report++;
+        return 1;
+    }
+    s_async_fallback++;
+    return 0;
 }
 
 static void hakux_state(int op)
@@ -1313,6 +1426,8 @@ static const Nv2aRawBackend s_raw_draw = {
     .state = hakux_state,
     .present = hakux_present,
     .sync_point = hakux_sync_point,
+    .semaphore_release = hakux_semaphore_release,
+    .report = hakux_report,
     .idle = hakux_idle,
     .caps = NV2A_RAW_CAP_DRAW,
     .name = "vulkan-hakux",
@@ -1586,19 +1701,37 @@ static int decide_now(void)
          * the vendor's own parser, before tap start (back start
          * prebuilds there). */
         {
-            const uint8_t *hdr = (const uint8_t *)contig_host + 0x10000;
+            /* v33: the header lives at guest VA 0x10000 in RAM storage,
+             * reached through xbox_GetMemoryOffset() -- v32 read the
+             * contiguous window at offset 0x10000 instead (a different
+             * backing, unallocated then), so the parse died on the magic
+             * and prebuild/record stayed off on the device (log v32:
+             * "title header parse failed", prebuilt=0 both sessions).
+             * Fallback: the title id the layout already read from the
+             * certificate, so the record/cache key is never 0. */
+            const uint8_t *hdr = (const uint8_t *)xbox_GetMemoryOffset() + 0x10000;
             uint32_t hdr_len = 0;
+            int perr;
             memcpy(&hdr_len, hdr + 0x108, 4);
             if (hdr_len < 0x1000 || hdr_len > 0x10000)
                 hdr_len = 0x1000;
-            if (hle_xbe_parse(hdr, hdr_len, &g_hle.title.xbe) == HLE_XBE_OK)
+            perr = hle_xbe_parse(hdr, hdr_len, &g_hle.title.xbe);
+            if (perr == HLE_XBE_OK && g_hle.title.xbe.title_id)
                 fprintf(stderr, "  [GPUHAKUX] perf title_id=%08X"
                                 " timedate=%08X (prebuild/record key)\n",
                         g_hle.title.xbe.title_id,
                         g_hle.title.xbe.timedate);
-            else
+            else {
+                uint32_t tid = xbox_path_title_id ? xbox_path_title_id() : 0;
                 fprintf(stderr, "  [GPUHAKUX] perf title header parse"
-                                " failed: prebuild/record off\n");
+                                " err=%d magic=%02X%02X%02X%02X;"
+                                " title_id fallback=%08X\n",
+                        perr, hdr[0], hdr[1], hdr[2], hdr[3], tid);
+                if (tid) {
+                    g_hle.title.xbe.title_id = tid;
+                    memcpy(&g_hle.title.xbe.timedate, hdr + 0x114, 4);
+                }
+            }
         }
         gipa = nv2a_hakux_host_loader(&custom);
         if (!gipa)
