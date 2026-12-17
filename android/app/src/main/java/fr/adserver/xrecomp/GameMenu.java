@@ -8,6 +8,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.InputDevice;
@@ -2232,6 +2234,11 @@ final class GameMenu {
     void setPerf(boolean on) {
         perfOn = on;
         GameStore.setPerfOverlay(activity, on);
+        try {
+            Os.setenv("RECOMP_OVERLAY", on ? "1" : "0", true);   /* v32: the plate, at once */
+        } catch (ErrnoException e) {
+            Log.w(LauncherActivity.TAG, "shell: cannot set RECOMP_OVERLAY", e);
+        }
         Log.i(LauncherActivity.TAG, "shell: menu: performance overlay " + (on ? "on" : "off"));
         handler.removeCallbacks(perfTick);
         updatePerf();
@@ -2617,23 +2624,10 @@ final class GameMenu {
     }
 
     private void updatePerf() {
-        if (!perfOn) {
-            perfV.setVisibility(View.GONE);
-            return;
-        }
-        int[] st = host.stats();
-        String text;
-        if (st == null || st[0] <= 0) {
-            text = s(R.string.PANEL_FPS_NONE);
-        } else {
-            float fps = st[0] / 100f;
-            text = activity.getString(R.string.PANEL_FPS, String.format(Locale.ROOT, "%.1f", fps),
-                                      String.format(Locale.ROOT, "%.1f", 1000f / fps));
-        }
-        perfV.setText(text);
-        perfV.setVisibility(View.VISIBLE);
+        /* v32: the approved military plate (native, top-left) is the counter now; the simple Java pill
+         * at the top-right no longer shows. The Settings toggle commands the plate (RECOMP_OVERLAY). */
+        perfV.setVisibility(View.GONE);
     }
-
     String perfText() {
         return perfV.getVisibility() == View.VISIBLE ? perfV.getText().toString() : null;
     }

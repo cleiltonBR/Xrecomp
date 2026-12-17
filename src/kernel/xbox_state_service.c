@@ -160,8 +160,14 @@ static int busy_retry(int rc, const char *reason, uint64_t t0)
      * freeze instant decides, so wait for it to park in kernel/
      * lifted code and recapture, bounded as below. The rewind
      * already recovers on its next cycle; a one-shot save did not. */
-    if (rc != XBOX_STATE_EBUSY || !reason ||
-        (!strstr(reason, "already running") && !strstr(reason, "interpreter runs")))
+    /* v32: the load re-entry refusal for the same interpreter park
+     * point is ECHAIN (-8), not EBUSY; retry it too. Any other -8
+     * (earlier run, thread created/ended) has no such reason and
+     * is returned as it is. */
+    if (!reason ||
+        !((rc == XBOX_STATE_EBUSY && strstr(reason, "already running")) ||
+          ((rc == XBOX_STATE_EBUSY || rc == XBOX_STATE_ECHAIN) &&
+           strstr(reason, "interpreter runs"))))
         return 0;
     if (now_ms() - t0 >= OP_BUSY_WAIT_MS)
         return 0;
@@ -180,6 +186,13 @@ static int op_save(int slot, void *user)
 
     if (recomp_states_slot_path(s_dir, slot, path, sizeof path) != 0)
         return RECOMP_STATE_ESLOT;
+    /* v32: the lift spans the whole op, retries included. With the
+     * menu holding the game, the main thread parks in the NV2A kick
+     * wait inside interpreted code; re-holding between attempts put
+     * it back at that same park point, so every retry photographed
+     * the same refusal. Lifted, the guest advances between attempts
+     * and the next freeze lands at a lifted park point. */
+    held = unhold();
 retry:
     memset(&st, 0, sizeof st);
     if (slot == RECOMP_STATE_AUTO) {
@@ -193,7 +206,6 @@ retry:
             /* No capture: it could not be resumed anyway (code without resume entries, no states yet). */
             rc = XBOX_STATE_ECHAIN;
         } else {
-            held = unhold();
             rc = xbox_StateCapture(OP_TIMEOUT_MS, &blob, &n, &st);
             if (rc == XBOX_STATE_OK && !xbox_StateResumable(blob, n, why, sizeof why))
                 rc = XBOX_STATE_ECHAIN;
@@ -209,7 +221,6 @@ retry:
                 }
             } else
                 snprintf(why, sizeof why, "%s%s%s", xbox_StateError(rc), st.reason[0] ? ": " : "", st.reason);
-            rehold(held);
             free(blob);
         }
         if (rc == XBOX_STATE_ECHAIN) {
@@ -218,12 +229,11 @@ retry:
         }
         auto_why(path, rc == XBOX_STATE_OK ? NULL : why);
     } else {
-        held = unhold();
         rc = xbox_StateSaveSlot(path, OP_TIMEOUT_MS, NULL, 0, 0, &st);
-        rehold(held);
     }
     if (busy_retry(rc, st.reason, t0))
         goto retry;
+    rehold(held);
     log_op("save", slot, slot == RECOMP_STATE_AUTO ? "auto-resume" : "slot",
            rc == XBOX_STATE_OK ? st.blob_bytes / 1048576.0 : slot_mb(path), rc, st.reason,
            st.freeze_ms, st.settle_ms, st.threads);
@@ -242,9 +252,9 @@ static int op_load(int slot, void *user)
 
     if (recomp_states_slot_path(s_dir, slot, path, sizeof path) != 0)
         return RECOMP_STATE_ESLOT;
+    held = unhold();            /* v32: across retries, as in op_save */
 retry:
     memset(&st, 0, sizeof st);
-    held = unhold();
     {
         /* Before the game started (no guest thread yet, nothing resumed): a fresh process, the state's threads
          * are made again and re-enter their chains (XBA-250). With the game already running the load is
@@ -261,9 +271,9 @@ retry:
             rc = xbox_StateLoadSlot(path, OP_TIMEOUT_MS, &st);
         }
     }
-    rehold(held);
     if (busy_retry(rc, st.reason, t0))
         goto retry;
+    rehold(held);
     if (rc == XBOX_STATE_OK) {
         pthread_mutex_lock(&s_mu);
         if (s_ring)

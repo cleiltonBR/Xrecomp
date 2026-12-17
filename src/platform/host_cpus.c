@@ -123,6 +123,14 @@ static void mask_text(uint64_t m, char *buf, size_t size)
     }
 }
 
+static uint64_t s_allowed_mask;         /* before the fast-core restriction */
+static uint64_t s_fast_mask;            /* the restriction init applied */
+
+uint64_t recomp_host_cpus_allowed_mask(void)
+{
+    return s_allowed_mask;
+}
+
 uint64_t recomp_host_cpus_init(void)
 {
 #if defined(__linux__)
@@ -145,6 +153,7 @@ uint64_t recomp_host_cpus_init(void)
         return 0;
     for (cpu = 0; cpu < 64 && cpu < CPU_SETSIZE; cpu++)
         if (CPU_ISSET(cpu, &set)) allowed |= (uint64_t)1 << cpu;
+    s_allowed_mask = allowed;
     big = recomp_big_core_mask("/sys/devices/system/cpu", allowed, &slow, &fast);
     mask_text(allowed, a, sizeof a);
     if (big == allowed) {
@@ -163,6 +172,7 @@ uint64_t recomp_host_cpus_init(void)
     printf("host cpus: runtime on the fast cores %s of %s (max %lu vs %lu on the slow ones; RECOMP_BIG_CORES=0 to undo)\n",
            b, a, fast, slow);
     fflush(stdout);
+    s_fast_mask = big;
     recomp_host_cpus_track(big);
     return big;
 #else
@@ -313,6 +323,25 @@ int recomp_host_cpus_avoid_undo(void)
         return 0;
     recomp_host_cpus_track(from);
     return 1;
+#else
+    return 0;
+#endif
+}
+
+uint64_t recomp_host_cpus_widen(void)
+{
+#if defined(__linux__)
+    pid_t tid = (pid_t)syscall(SYS_gettid);
+    uint64_t now;
+    if (!s_allowed_mask || !s_fast_mask || s_allowed_mask == s_fast_mask)
+        return 0;                       /* no restriction to undo */
+    now = mask_of(tid);
+    if (!now || now == s_allowed_mask)
+        return 0;
+    if (set_mask(tid, s_allowed_mask) != 0)
+        return 0;
+    recomp_host_cpus_track(s_allowed_mask);
+    return s_allowed_mask;
 #else
     return 0;
 #endif

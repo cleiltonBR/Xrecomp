@@ -583,4 +583,29 @@ GPL-3.0-or-later — adapted from hakuX (the Vulkan renderer)
   presents held, as before). Same origin, branch/commit and
   GPL-3.0-or-later licence as above.
 
+v32 (performance, save state, FPS plate): the transplant's decoder/
+render/timeline/pipeline threads run on every core the phone allows
+instead of queueing behind the guest on the two prime cores
+(RECOMP_HAKUX_WIDE_CORES=0 undoes), the existing async-shaders
+setting finally reaches the transplant (background pipeline builds
+plus prebuild of recorded pipelines at start, instead of synchronous
+compiles mid-game; the title identity the prebuild/record path keys
+on is filled from the XBE header, and the SPIR-V/pipeline caches and
+the record live in the game's persistent save dir instead of /tmp,
+where they were read back at 0 bytes every session), the decoder queue item shrinks 48 -> 16 bytes,
+landing adoption is chunked and the write-test releases the landing
+lock between 128-page chunks (per-page atomicity kept), and the log
+gains decoder busy/idle, wait/drain peaks and hash/landing timings.
+Save state: the menu lift now spans the whole save/load including
+retries (re-holding between attempts photographed the same
+interpreted NV2A kick-wait park point every time) and the retry also
+covers the -8 interpreter re-entry refusal. The approved military
+FPS plate is reachable at last: the in-game "performance overlay"
+toggle exports RECOMP_OVERLAY (nothing did before; only a simple
+Java pill showed), the pill no longer shows, and the plate is
+exactly the approved one -- header plus MEDIA/MIN/API line, every
+text yellow in the FPS colour, rounded corners with the gold left
+edge following the curve. Same origin, branch/commit and
+GPL-3.0-or-later licence as above.
+
 Contributors to xboxrecomp itself are credited in CONTRIBUTORS.md.

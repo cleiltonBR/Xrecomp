@@ -58,9 +58,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>               /* v32: perf counters */
 
 #include "nv2a_hakux.h"
 #include "nv2a_vk.h"
+#include "platform/host_cpus.h"  /* v32: renderer threads off the guest cores */
 
 #if defined(XBOXRECOMP_HAKUX_CORE)
 #define XXH_INLINE_ALL
@@ -316,15 +318,54 @@ void hle_va_store(uint32_t va, uint32_t len)
  * memcpy into guest RAM + snapshot adoption; hash tests wait. */
 static pthread_mutex_t s_land_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t s_land_waits;
-void hle_host_mem_land_lock(void) { pthread_mutex_lock(&s_land_mu); }
-void hle_host_mem_land_unlock(void) { pthread_mutex_unlock(&s_land_mu); }
+/* v32 perf: where the decoder's time goes, in the 10 s log --
+ * hash_ns: XXH3 page hashing (dirty + test_and_clear + landed
+ * adoption); land_hold_ns: a landing holding the exclusion lock
+ * (memcpy + adoption, the decoder's hash tests wait it out);
+ * land_wait_ns: hash tests actually waiting for a landing. */
+static uint64_t s_perf_hash_ns, s_perf_land_hold_ns, s_perf_land_wait_ns;
+static uint64_t perf_now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+static _Thread_local uint64_t s_land_t0;
+void hle_host_mem_land_lock(void)
+{
+    pthread_mutex_lock(&s_land_mu);
+    s_land_t0 = perf_now_ns();
+}
+void hle_host_mem_land_unlock(void)
+{
+    if (s_land_t0) {
+        __atomic_add_fetch(&s_perf_land_hold_ns,
+                           perf_now_ns() - s_land_t0, __ATOMIC_RELAXED);
+        s_land_t0 = 0;
+    }
+    pthread_mutex_unlock(&s_land_mu);
+}
+
+/* v32: renderer threads on every allowed core (host.h). The guest
+ * and executor keep the fast cores; the decoder/render/timeline/
+ * pipeline threads stop queueing behind them on a 2-prime phone. */
+uint64_t hle_host_thread_widen(void)
+{
+    const char *e = getenv("RECOMP_HAKUX_WIDE_CORES");
+    if (e && e[0] == '0' && !e[1])
+        return 0;
+    return recomp_host_cpus_widen();
+}
 static bool hle_host_mem_dirty_locked(uint32_t pa);
 static bool hle_host_mem_test_and_clear_locked(uint32_t pa, uint32_t len);
 static void land_test_lock(void)
 {
     if (pthread_mutex_trylock(&s_land_mu) != 0) {
+        uint64_t t0 = perf_now_ns();
         s_land_waits++;         /* a landing was in flight */
         pthread_mutex_lock(&s_land_mu);
+        __atomic_add_fetch(&s_perf_land_wait_ns,
+                           perf_now_ns() - t0, __ATOMIC_RELAXED);
     }
 }
 
@@ -353,8 +394,13 @@ static bool hle_host_mem_dirty_locked(uint32_t pa)
     if (!snap.valid)
         return true;
     storage = storage_of(page * PAGE_BYTES);
-    hash = XXH3_64bits(storage_base(storage) + (size_t)page * PAGE_BYTES,
-                       PAGE_BYTES);
+    {
+        uint64_t t0 = perf_now_ns();
+        hash = XXH3_64bits(storage_base(storage)
+                           + (size_t)page * PAGE_BYTES, PAGE_BYTES);
+        __atomic_add_fetch(&s_perf_hash_ns, perf_now_ns() - t0,
+                           __ATOMIC_RELAXED);
+    }
     return nv2a_hakux_page_changed(snap.valid, snap.hash, snap.storage,
                                    hash, storage) != 0;
 }
@@ -362,10 +408,23 @@ bool hle_host_mem_open(uint32_t pa) { (void)pa; return true; }
 
 bool hle_host_mem_test_and_clear(uint32_t pa, uint32_t len)
 {
-    bool r;
-    land_test_lock();
-    r = hle_host_mem_test_and_clear_locked(pa, len);
-    pthread_mutex_unlock(&s_land_mu);
+    /* v32: release the landing lock between 128-page chunks. The
+     * atomicity the v31 invariant needs is per page tested against
+     * a landing; a landing that completes between chunks is adopted
+     * clean and the next chunk reads it clean -- a half-landed
+     * framebuffer is still never hashed. Holding the lock across a
+     * whole 1024-page chunk serialised decoder hash against the
+     * landing watcher in multi-MB blocks. */
+    bool r = false;
+    while (len) {
+        uint32_t n = len > 128u * PAGE_BYTES ? 128u * PAGE_BYTES : len;
+        land_test_lock();
+        if (hle_host_mem_test_and_clear_locked(pa, n))
+            r = true;
+        pthread_mutex_unlock(&s_land_mu);
+        pa += n;
+        len -= n;
+    }
     return r;
 }
 static bool hle_host_mem_test_and_clear_locked(uint32_t pa, uint32_t len)
@@ -415,16 +474,21 @@ static bool hle_host_mem_test_and_clear_locked(uint32_t pa, uint32_t len)
                 s_hash_cached++;
         }
         pthread_mutex_unlock(&s_pages_mu);
-        for (k = 0; k < n; k++) {
-            uint32_t p;
-            if (!snap[k].need)
-                continue;
-            p = first + k;
-            snap[k].storage = (uint8_t)storage_of(p * PAGE_BYTES);
-            snap[k].hash = XXH3_64bits(
-                storage_base(snap[k].storage) + (size_t)p * PAGE_BYTES,
-                PAGE_BYTES);
-            s_hash_pages++;
+        {
+            uint64_t t0 = perf_now_ns();
+            for (k = 0; k < n; k++) {
+                uint32_t p;
+                if (!snap[k].need)
+                    continue;
+                p = first + k;
+                snap[k].storage = (uint8_t)storage_of(p * PAGE_BYTES);
+                snap[k].hash = XXH3_64bits(
+                    storage_base(snap[k].storage)
+                    + (size_t)p * PAGE_BYTES, PAGE_BYTES);
+                s_hash_pages++;
+            }
+            __atomic_add_fetch(&s_perf_hash_ns, perf_now_ns() - t0,
+                               __ATOMIC_RELAXED);
         }
         pthread_mutex_lock(&s_pages_mu);
         for (k = 0; k < n; k++) {
@@ -481,40 +545,62 @@ void hle_host_mem_landed(uint32_t pa, uint32_t len)
      * put guest memory back over the GPU's image. A guest write to
      * the edge page after the landing still moves the hash and is
      * seen. Guard kept, as host.h says: only set_dirty unguards. */
-    uint32_t first, last, p;
+    uint32_t first, last;
     s_notify_landed++;
     pa &= 0x0FFFFFFFu;
     if (pa < GUEST_RAM_BYTES && len && s_ram_host && s_contig_host) {
+        /* v32: chunked like test_and_clear -- two s_pages_mu locks
+         * per chunk, not two per page. A landing adopts ~300 pages
+         * a frame, all of it under the v31 land lock the decoder's
+         * hash tests wait out, so the 600 mutex round-trips were
+         * decoder stall. Same gen semantics per page. */
+        enum { CHUNK = 1024 };
+        struct { uint64_t hash; uint32_t gen; uint8_t storage; }
+            snap[CHUNK];
         if (len > GUEST_RAM_BYTES - pa)
             len = GUEST_RAM_BYTES - pa;
         first = pa / PAGE_BYTES;
         last = (pa + len - 1) / PAGE_BYTES;
-        for (p = first; p <= last; p++) {
-            uint32_t gen;
-            int storage;
-            uint64_t hash;
-            if (p * PAGE_BYTES < pa
-                    || (uint64_t)(p + 1) * PAGE_BYTES > (uint64_t)pa + len)
-                s_landed_edge_pages++;  /* v30: adopted, counted */
+        while (first <= last) {
+            uint32_t n = last - first + 1, k;
+            uint64_t t0;
+            if (n > CHUNK)
+                n = CHUNK;
             pthread_mutex_lock(&s_pages_mu);
-            gen = s_pages[p].gen;
+            for (k = 0; k < n; k++)
+                snap[k].gen = s_pages[first + k].gen;
             pthread_mutex_unlock(&s_pages_mu);
-            storage = storage_of(p * PAGE_BYTES);
-            hash = XXH3_64bits(storage_base(storage)
-                               + (size_t)p * PAGE_BYTES, PAGE_BYTES);
+            t0 = perf_now_ns();
+            for (k = 0; k < n; k++) {
+                uint32_t p = first + k;
+                if (p * PAGE_BYTES < pa
+                        || (uint64_t)(p + 1) * PAGE_BYTES
+                               > (uint64_t)pa + len)
+                    s_landed_edge_pages++;  /* v30: adopted, counted */
+                snap[k].storage = (uint8_t)storage_of(p * PAGE_BYTES);
+                snap[k].hash = XXH3_64bits(
+                    storage_base(snap[k].storage)
+                    + (size_t)p * PAGE_BYTES, PAGE_BYTES);
+            }
+            __atomic_add_fetch(&s_perf_hash_ns, perf_now_ns() - t0,
+                               __ATOMIC_RELAXED);
             pthread_mutex_lock(&s_pages_mu);
-            if (s_pages[p].gen == gen) {
-                s_pages[p].hash = hash;
-                s_pages[p].storage = (uint8_t)storage;
-                s_pages[p].valid = 1;
-                s_pages[p].epoch = 0;   /* recheck next test */
-                s_pages[p].gen++;
-                s_landed_adopted_pages++;
-            } else {
-                s_pages[p].valid = 0;   /* touched meanwhile: changed */
-                s_pages[p].gen++;
+            for (k = 0; k < n; k++) {
+                PageSnap *sp = &s_pages[first + k];
+                if (sp->gen == snap[k].gen) {
+                    sp->hash = snap[k].hash;
+                    sp->storage = snap[k].storage;
+                    sp->valid = 1;
+                    sp->epoch = 0;   /* recheck next test */
+                    sp->gen++;
+                    s_landed_adopted_pages++;
+                } else {
+                    sp->valid = 0;   /* touched meanwhile: changed */
+                    sp->gen++;
+                }
             }
             pthread_mutex_unlock(&s_pages_mu);
+            first += n;
         }
     } else {
         pages_touch(pa, len, 0);
@@ -673,13 +759,22 @@ int nv2a_hakux_host_gpu_lost(void) { return s_gpu_lost; }
 
 /* ---- configuration ------------------------------------------------------- */
 
+extern const char *xbox_path_save_dir_utf8(void);   /* kernel_path.c */
 const char *hle_host_base_path(void)
 {
+    /* v32: persistent base. RECOMP_SAVE_DIR is never exported on
+     * Android and HOME is /tmp there, so the SPIR-V/pipeline caches
+     * and the prebuild record lived in /tmp and were read back at
+     * 0 bytes every session (v30 log: spirv hits=0 misses=122
+     * after four earlier sessions). Same root the GL/VK back ends
+     * use for their shader caches; env stays an override. */
     static char buf[640];
     static int made;
     const char *e = getenv("RECOMP_HAKUX_BASE");
     if (!e || !*e)
         e = getenv("RECOMP_SAVE_DIR");   /* per-title user root */
+    if (!e || !*e)
+        e = xbox_path_save_dir_utf8();
     if (e && *e)
         snprintf(buf, sizeof buf, "%s%shakux/", e,
                  e[strlen(e) - 1] == '/' ? "" : "/");
@@ -699,6 +794,7 @@ const char *hle_host_base_path(void)
             }
         }
         mkdir(tmp, 0777);
+        fprintf(stderr, "  [GPUHAKUX] perf cache base=%s\n", buf);
     }
     return buf;
 }
@@ -755,6 +851,7 @@ void nv2a_hakux_host_log(void)
         " landed_edge_pages=%llu land_waits=%llu"
         " va_store=%llu rearm=%llu"
         " noaccess=%llu/%up) query(dirty=%llu test_clear=%llu)"
+        " perf(hash_ms=%llu land_hold_ms=%llu land_wait_ms=%llu)"
         " regs(read_real=%llu read_shadow=%llu write=%llu filtered=%llu)"
         " irq_updates=%llu gpu_lost=%d base=%s\n",
         (unsigned long long)hle_host_vblank_count(),
@@ -778,6 +875,9 @@ void nv2a_hakux_host_log(void)
         (unsigned long long)s_notify_noaccess, noaccess_pages,
         (unsigned long long)s_query_dirty,
         (unsigned long long)s_query_test_clear,
+        (unsigned long long)(s_perf_hash_ns / 1000000ull),
+        (unsigned long long)(s_perf_land_hold_ns / 1000000ull),
+        (unsigned long long)(s_perf_land_wait_ns / 1000000ull),
         (unsigned long long)s_reg_reads_real,
         (unsigned long long)s_reg_reads_shadow,
         (unsigned long long)s_reg_writes,

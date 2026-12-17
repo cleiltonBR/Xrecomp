@@ -5,6 +5,7 @@
  * hakuX HLE GPU — threads, events and timers over pthreads (thread.h).
  */
 #include "hw/xbox/hle/util/thread.h"
+#include "hw/xbox/hle/host.h"   /* v32: hle_host_thread_widen */
 
 #include <errno.h>
 #include <stdio.h>
@@ -121,12 +122,35 @@ void hle_event_wait(HleEvent *e)
     pthread_mutex_unlock(&e->m);
 }
 
+/* v32: every renderer thread starts widened to all allowed cores
+ * (host.h hle_host_thread_widen); the wrapper frees itself. */
+struct HleThreadWrap {
+    void *(*fn)(void *);
+    void *arg;
+};
+static void *hle_thread_wrap(void *opaque)
+{
+    struct HleThreadWrap *w = opaque;
+    void *(*fn)(void *) = w->fn;
+    void *arg = w->arg;
+    free(w);
+    hle_host_thread_widen();
+    return fn(arg);
+}
+
 void hle_thread_create(HleThread *t, const char *name, void *(*fn)(void *), void *arg, int mode)
 {
     pthread_attr_t attr;
+    struct HleThreadWrap *w = malloc(sizeof *w);
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 8u << 20);
-    pthread_create(&t->t, &attr, fn, arg);
+    if (w) {
+        w->fn = fn;
+        w->arg = arg;
+        pthread_create(&t->t, &attr, hle_thread_wrap, w);
+    } else {
+        pthread_create(&t->t, &attr, fn, arg);
+    }
     pthread_attr_destroy(&attr);
     if (name) {
         char n[16];
@@ -161,6 +185,7 @@ static pthread_once_t g_tonce = PTHREAD_ONCE_INIT;
 
 static void *timer_thread(void *arg)
 {
+    hle_host_thread_widen();    /* v32 */
     pthread_mutex_lock(&g_tm);
     for (;;) {
         int64_t now = hle_now_ms(), next = INT64_MAX;

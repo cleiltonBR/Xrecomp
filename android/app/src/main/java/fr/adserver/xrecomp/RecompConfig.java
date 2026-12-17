@@ -99,6 +99,10 @@ final class RecompConfig {
      *  program is not ready yet is skipped briefly instead of stalling the frame), « 0 » compile at the draw.
      *  A game can have its own (GameSettings), like every option here. */
     static final String ENV_ASYNC_SHADERS = "RECOMP_GPU_ASYNC_SHADERS";
+    /** Pipeline prebuild (Settings › Graphics, v32): unset/« 1 » on -- the Vulkan (HakuX) renderer prebuilds the
+     *  pipelines recorded for this title at start, so the first frames do not compile them mid-game; « 0 » off.
+     *  Its own option at both levels, like async above: a game can have its own (GameSettings). */
+    static final String ENV_PREBUILD_PIPELINES = "RECOMP_GPU_PREBUILD_PIPELINES";
     /** « 0 » stops every pad motor (XBA-181: the Xbox's emulated USB pad, the PS1 DualShock, the N64 Rumble Pak). */
     static final String ENV_RUMBLE = "RECOMP_RUMBLE";
     /** Rewind of every console (XBA-194): « 1 » / « 0 », unset = on but for the Xbox 360 (XBA-278: the N64 and the GameCube on); its memory in MB. */
@@ -182,6 +186,9 @@ final class RecompConfig {
                    new Choice(R.string.VAL_GPU_CPU, GPU_SOFTWARE)),
         new Option(Section.GRAPHICS, R.string.OPT_ASYNC_SHADERS, R.string.OPT_ASYNC_SHADERS_DETAIL,
                    keys(ENV_ASYNC_SHADERS),
+                   new Choice(R.string.VAL_ON, (String)null), new Choice(R.string.VAL_OFF, "0")),
+        new Option(Section.GRAPHICS, R.string.OPT_PREBUILD_PIPELINES, R.string.OPT_PREBUILD_PIPELINES_DETAIL,
+                   keys(ENV_PREBUILD_PIPELINES),
                    new Choice(R.string.VAL_ON, (String)null), new Choice(R.string.VAL_OFF, "0")),
         new Option(Section.GRAPHICS, R.string.OPT_GPU_FPS_CAP, R.string.OPT_GPU_FPS_CAP_DETAIL, keys("RECOMP_GPU_FPS_CAP"),
                    new Choice(R.string.VAL_AUTO, (String)null), new Choice(R.string.VAL_FPS_30, "30"),

@@ -98,8 +98,12 @@
 #include "hw/xbox/hle/pb/pbstate.h"
 #include "hw/xbox/hle/shader/glsl_compile.h"
 #include "hw/xbox/hle/vk/display.h"
+#include "hw/xbox/hle/hle.h"
+#include "hw/xbox/hle/core/xbe.h"
 #include "native/state/state.h"
 extern void hle_init(void);
+extern uint64_t hle_host_thread_widen(void);    /* v32, host.h */
+extern void hle_pipe_set_options(bool, bool);   /* v32, pipeasync.h */
 extern bool nc_pbd_state_save(NcBuf *);
 extern bool nc_pbd_state_load(NcRd *, unsigned);
 #endif
@@ -196,12 +200,26 @@ typedef struct MarkerAck {
     void *ptr;                  /* CAPTURE: NcBuf* out */
     size_t len;
 } MarkerAck;
+/* v32: 16-byte queue item (was 48 with the marker payload inline).
+ * Gameplay taps ~313k methods/flip (v30 heavy stretch); each item
+ * is written by the executor into the batch, copied into the ring
+ * and read by the decoder, so the item size is frame memory
+ * traffic on both threads. Markers are rare: their payload lives
+ * in a small side table and param carries the slot. */
 typedef struct {
-    uint32_t kind, subch, method, param, gen;
+    uint32_t method, param, gen;
+    uint32_t subch_kind;        /* subch | kind << 8 */
+} QItem;
+#define Q_KIND(it) ((it).subch_kind >> 8)
+#define Q_SUBCH(it) ((it).subch_kind & 0xFFu)
+typedef struct {
     MarkerAck *ack;
     void *ptr;                  /* RESTORE payload (owned) */
     size_t len;
-} QItem;
+    int used;
+} MarkerPayload;
+#define MARKER_SLOTS 64
+static MarkerPayload s_marker_payload[MARKER_SLOTS];
 
 static QItem *s_queue;
 static volatile uint32_t s_q_head, s_q_tail;
@@ -217,6 +235,8 @@ static uint64_t s_q_enqueued, s_q_dropped, s_q_decoded, s_q_max_depth;
 static uint64_t s_q_blocked_waits, s_q_skipped_gen;
 static uint64_t s_q_batches;            /* v27: batched tap flushes */
 static uint64_t s_wait_decoded_ms, s_wait_decoded_calls; /* v27 */
+static uint64_t s_perf_wait_max_ns, s_perf_drain_max_ns; /* v32 peaks */
+static uint64_t s_perf_dec_busy_ns, s_perf_dec_idle_ns;  /* v32 decoder */
 static int s_q_full_waiters, s_q_decoded_waiters;        /* v27 */
 static uint64_t s_dec_class[6];
 static uint64_t s_dec_methods, s_dec_runs, s_dec_run_words, s_dec_markers;
@@ -408,14 +428,39 @@ static int queue_push_marker(int marker, MarkerAck *ack, void *ptr,
                              size_t len, int blocking)
 {
     QItem it;
+    uint32_t slot;
+    int pushed;
     tap_flush();                /* v27: methods before the marker stay before */
+    pthread_mutex_lock(&s_q_mu);
+    for (slot = 0; slot < MARKER_SLOTS; slot++)
+        if (!s_marker_payload[slot].used)
+            break;
+    if (slot == MARKER_SLOTS) {
+        pthread_mutex_unlock(&s_q_mu);
+        fprintf(stderr, "  [GPUHAKUX] marker payload table full"
+                        " (marker %d dropped)\n", marker);
+        ack_signal(ack, 0);
+        free(ptr);
+        return 0;
+    }
+    s_marker_payload[slot].ack = ack;
+    s_marker_payload[slot].ptr = ptr;
+    s_marker_payload[slot].len = len;
+    s_marker_payload[slot].used = 1;
+    pthread_mutex_unlock(&s_q_mu);
     memset(&it, 0, sizeof it);
-    it.kind = Q_MARKER;
+    it.subch_kind = Q_MARKER << 8;
     it.method = (uint32_t)marker;
-    it.ack = ack;
-    it.ptr = ptr;
-    it.len = len;
-    return queue_push(it, blocking);
+    it.param = slot;            /* v32: payload side table */
+    pushed = queue_push(it, blocking);
+    if (!pushed) {
+        pthread_mutex_lock(&s_q_mu);
+        s_marker_payload[slot].used = 0;
+        pthread_mutex_unlock(&s_q_mu);
+        ack_signal(ack, 0);
+        free(ptr);
+    }
+    return pushed;
 }
 
 /* Wait until everything queued so far is decoded (the fence drain).
@@ -426,11 +471,12 @@ static void wait_decoded(int why)
     uint32_t target;
     struct timespec ts;
     int rc = 0;
-    uint64_t t0;
+    uint64_t t0, t0ns;
     if (!s_queue_on)
         return;
     tap_flush();                /* v27: the drain target includes the batch */
     t0 = now_ms();
+    t0ns = now_ns();            /* v32: peak wait */
     s_wait_decoded_calls++;
     pthread_mutex_lock(&s_q_mu);
     target = __atomic_load_n(&s_q_head, __ATOMIC_ACQUIRE);
@@ -452,13 +498,21 @@ static void wait_decoded(int why)
     }
     pthread_mutex_unlock(&s_q_mu);
     s_wait_decoded_ms += now_ms() - t0; /* v27: fence drain cost, 10 s log */
+    {
+        uint64_t dt = now_ns() - t0ns;
+        if (dt > s_perf_wait_max_ns)
+            s_perf_wait_max_ns = dt;
+        if (why == NV2A_RAW_SYNC_GET && dt > s_perf_drain_max_ns)
+            s_perf_drain_max_ns = dt;
+    }
 }
 
 #if defined(XBOXRECOMP_HAKUX_CORE)
-static void decoder_marker(QItem *it)
+static void decoder_marker(uint32_t method, MarkerAck *ack,
+                           void *ptr, size_t len)
 {
     s_dec_markers++;
-    switch (it->method) {
+    switch (method) {
     case MK_IDLE:
         __atomic_store_n(&s_idle_pending, 0, __ATOMIC_RELEASE);
         hle_pb_tap_idle();
@@ -474,7 +528,7 @@ static void decoder_marker(QItem *it)
         fprintf(stderr, "  [GPUHAKUX] save-state FLUSH: decoder drained,"
                         " targets parked (flushes %llu)\n",
                 (unsigned long long)s_state_flushes);
-        ack_signal(it->ack, 1);
+        ack_signal(ack, 1);
         break;
     case MK_DROP:
         hle_disp_invalidate();
@@ -484,27 +538,27 @@ static void decoder_marker(QItem *it)
         fprintf(stderr, "  [GPUHAKUX] save-state DROP: display invalidated,"
                         " renderer restored, hashes dropped (drops %llu)\n",
                 (unsigned long long)s_state_drops);
-        ack_signal(it->ack, 1);
+        ack_signal(ack, 1);
         break;
     case MK_CAPTURE: {
         NcBuf *b = (NcBuf *)calloc(1, sizeof *b);
         int ok = b && nc_pbd_state_save(b) && !b->fail;
-        if (it->ack) {
-            it->ack->ptr = b;
-            it->ack->len = b ? b->len : 0;
+        if (ack) {
+            ack->ptr = b;
+            ack->len = b ? b->len : 0;
         }
         s_state_captures++;
         fprintf(stderr, "  [GPUHAKUX] save-state HAKUX capture: %zu bytes"
                         " ok=%d\n", b ? b->len : 0, ok);
-        ack_signal(it->ack, ok);
+        ack_signal(ack, ok);
         break;
     }
     case MK_RESTORE: {
         NcRd r;
         int ok;
         hle_disp_invalidate();
-        r.p = (const uint8_t *)it->ptr;
-        r.len = it->len;
+        r.p = (const uint8_t *)ptr;
+        r.len = len;
         r.pos = 0;
         r.fail = false;
         ok = nc_pbd_state_load(&r, 3) && !r.fail;
@@ -512,13 +566,13 @@ static void decoder_marker(QItem *it)
         nv2a_hakux_host_invalidate_all(3);
         s_state_restores++;
         fprintf(stderr, "  [GPUHAKUX] save-state HAKUX restore: %zu bytes"
-                        " ok=%d (decoder state back)\n", it->len, ok);
-        free(it->ptr);
-        ack_signal(it->ack, ok);
+                        " ok=%d (decoder state back)\n", len, ok);
+        free(ptr);
+        ack_signal(ack, ok);
         break;
     }
     default:
-        ack_signal(it->ack, 0);
+        ack_signal(ack, 0);
         break;
     }
 }
@@ -530,31 +584,55 @@ static void *decoder_main(void *arg)
     static uint32_t words[4096];
 #endif
     (void)arg;
+#if defined(XBOXRECOMP_HAKUX_CORE)
+    /* v32: the decoder (and the hash tests it runs) off the guest's
+     * fast cores, on every core the process was allowed. */
+    {
+        uint64_t mask = hle_host_thread_widen();
+        fprintf(stderr, "  [GPUHAKUX] perf decoder cores mask=0x%llx%s\n",
+                (unsigned long long)mask,
+                mask ? " (wide; RECOMP_HAKUX_WIDE_CORES=0 undoes)"
+                     : " (unchanged)");
+    }
+#endif
     for (;;) {
         uint32_t tail, head;
+        uint64_t idle_t0 = now_ns();    /* v32: decoder busy/idle */
         pthread_mutex_lock(&s_q_mu);
         while (__atomic_load_n(&s_q_tail, __ATOMIC_ACQUIRE)
                 == __atomic_load_n(&s_q_head, __ATOMIC_ACQUIRE))
             pthread_cond_wait(&s_q_not_empty, &s_q_mu);
         pthread_mutex_unlock(&s_q_mu);
+        s_perf_dec_idle_ns += now_ns() - idle_t0;
         tail = __atomic_load_n(&s_q_tail, __ATOMIC_RELAXED);
         head = __atomic_load_n(&s_q_head, __ATOMIC_ACQUIRE);
         {
+        uint64_t busy_t0 = now_ns();    /* v32 */
         uint32_t since_bc = 0;  /* v27: broadcast in chunks, not per method */
         while (tail != head) {
             QItem it = s_queue[tail & (QUEUE_SIZE - 1)];
             uint32_t consumed = 1;
             if (it.gen != __atomic_load_n(&s_q_gen, __ATOMIC_ACQUIRE)
-                    && it.kind == Q_METHOD) {
+                    && Q_KIND(it) == Q_METHOD) {
                 s_q_skipped_gen++;
-            } else if (it.kind == Q_MARKER) {
+            } else if (Q_KIND(it) == Q_MARKER) {
+                MarkerPayload mp = { NULL, NULL, 0, 0 };
+                if (it.param < MARKER_SLOTS) {
+                    pthread_mutex_lock(&s_q_mu);
+                    mp = s_marker_payload[it.param];
+                    s_marker_payload[it.param].used = 0;
+                    pthread_mutex_unlock(&s_q_mu);
+                }
 #if defined(XBOXRECOMP_HAKUX_CORE)
                 if (s_drawing)
-                    decoder_marker(&it);
-                else
-                    ack_signal(it.ack, 1);
+                    decoder_marker(it.method, mp.ack, mp.ptr, mp.len);
+                else {
+                    ack_signal(mp.ack, 1);
+                    free(mp.ptr);
+                }
 #else
-                ack_signal(it.ack, 1);
+                ack_signal(mp.ack, 1);
+                free(mp.ptr);
 #endif
             } else if (!s_drawing) {
                 uint32_t m = it.method;
@@ -576,7 +654,7 @@ static void *decoder_main(void *arg)
                     while (tail + n != head && n < 4096) {
                         QItem *nx = &s_queue[(tail + n) & (QUEUE_SIZE - 1)];
                         int this_noninc;
-                        if (nx->kind != Q_METHOD || nx->subch != it.subch
+                        if (Q_KIND(*nx) != Q_METHOD || Q_SUBCH(*nx) != Q_SUBCH(it)
                                 || nx->gen != it.gen)
                             break;
                         if (n > 0) {
@@ -593,14 +671,14 @@ static void *decoder_main(void *arg)
                 }
                 if (n > 1) {
                     noninc = run_noninc > 0;
-                    hle_pb_tap_run(it.subch, it.method, noninc != 0,
+                    hle_pb_tap_run(Q_SUBCH(it), it.method, noninc != 0,
                                    words, n);
                     s_dec_runs++;
                     s_dec_run_words += n;
                     s_dec_methods += n;
                     consumed = n;
                 } else {
-                    hle_pb_tap_method(it.subch, it.method, it.param);
+                    hle_pb_tap_method(Q_SUBCH(it), it.method, it.param);
                     s_dec_methods++;
                 }
             }
@@ -624,6 +702,7 @@ static void *decoder_main(void *arg)
             }
             head = __atomic_load_n(&s_q_head, __ATOMIC_ACQUIRE);
         }
+        s_perf_dec_busy_ns += now_ns() - busy_t0;   /* v32 */
         }
     }
     return NULL;
@@ -787,6 +866,16 @@ static void window_log(void)
         s_ev_decision);
     s_win_mean_min = s_win_draws_min = s_win_clears_min = UINT32_MAX;
     memset(s_win_mean_hist, 0, sizeof s_win_mean_hist);
+    /* v32: performance peaks/busy, short third line. Cumulative ms;
+     * deltas over the 10 s window give ms/flip with flips above. */
+    fprintf(stderr,
+        "  [GPUHAKUX3] perf(dec_busy_ms=%llu dec_idle_ms=%llu"
+        " wait_max_ms=%llu drain_max_ms=%llu queue_max_depth=%llu)\n",
+        (unsigned long long)(s_perf_dec_busy_ns / 1000000ull),
+        (unsigned long long)(s_perf_dec_idle_ns / 1000000ull),
+        (unsigned long long)(s_perf_wait_max_ns / 1000000ull),
+        (unsigned long long)(s_perf_drain_max_ns / 1000000ull),
+        (unsigned long long)s_q_max_depth);
     nv2a_hakux_host_log();
 }
 
@@ -805,11 +894,10 @@ static void hakux_method(uint32_t subch, uint32_t method, uint32_t param)
         }
     }
     observe_offset(method, param);
-    memset(&it, 0, sizeof it);
-    it.kind = Q_METHOD;
-    it.subch = subch;
     it.method = method;
     it.param = param;
+    it.gen = 0;                 /* stamped at queue push */
+    it.subch_kind = subch & 0xFFu;
     s_batch[s_batch_n++] = it;   /* v27: one lock+signal per batch */
     if (s_batch_n == TAP_BATCH)
         tap_flush();
@@ -1459,8 +1547,59 @@ static int decide_now(void)
             return install_fallback(reason ? reason : "aliases-refused", 1);
         setenv("HAKUX_HLE_MODE", "replace", 1);
         setenv("HAKUX_HLE_PB_NOVIS", "1", 1);
+        /* v32: the async-shaders setting (global/per-game, exported
+         * as RECOMP_GPU_ASYNC_SHADERS) finally reaches the
+         * transplant. It never did: the shell logged async=on while
+         * the vendor logged "pipelines: asynchronous off, prebuild
+         * off", and 61 pipelines compiled synchronously in the v30
+         * session (1,245 ms total, max 41.5 ms, clustered at
+         * gameplay start with 91-143 ms front hitches). Async on
+         * also prebuilds the recorded pipelines at start (the
+         * one-shot preparation the user asked for), async off
+         * keeps both off exactly as before. */
+        {
+            /* v32: two options, each global + per-game in Settings,
+             * both on by default, each reaching the transplant:
+             * async compilation and pipeline prebuild (Cleilton
+             * asked for prebuild as its own option at both levels). */
+            const char *ae = getenv("RECOMP_GPU_ASYNC_SHADERS");
+            const char *pe = getenv("RECOMP_GPU_PREBUILD_PIPELINES");
+            int async_on = !(ae && strcmp(ae, "0") == 0);
+            int prebuild_on = !(pe && strcmp(pe, "0") == 0);
+            hle_pipe_set_options(async_on != 0, prebuild_on != 0);
+            fprintf(stderr, "  [GPUHAKUX] perf pipelines async=%s"
+                            " prebuild=%s (RECOMP_GPU_ASYNC_SHADERS=%s"
+                            " RECOMP_GPU_PREBUILD_PIPELINES=%s)\n",
+                    async_on ? "on" : "off",
+                    prebuild_on ? "on" : "off",
+                    ae ? ae : "unset", pe ? pe : "unset");
+        }
         hle_guestmem_init((uint8_t *)contig_host, RAM_BYTES, 0);
         hle_init();
+        /* v32: fill the title identity the prebuild/record path keys
+         * on. core/title.c was not transplanted (hle_title_start is
+         * a stub), so g_hle.title.xbe.title_id stayed 0 and
+         * hle_draw_prebuild returned at once -- prebuild was dead
+         * even once async was wired, and no pipeline record was
+         * ever written for the next start. The executor has already
+         * mapped the XBE header at guest VA 0x10000; parse it with
+         * the vendor's own parser, before tap start (back start
+         * prebuilds there). */
+        {
+            const uint8_t *hdr = (const uint8_t *)contig_host + 0x10000;
+            uint32_t hdr_len = 0;
+            memcpy(&hdr_len, hdr + 0x108, 4);
+            if (hdr_len < 0x1000 || hdr_len > 0x10000)
+                hdr_len = 0x1000;
+            if (hle_xbe_parse(hdr, hdr_len, &g_hle.title.xbe) == HLE_XBE_OK)
+                fprintf(stderr, "  [GPUHAKUX] perf title_id=%08X"
+                                " timedate=%08X (prebuild/record key)\n",
+                        g_hle.title.xbe.title_id,
+                        g_hle.title.xbe.timedate);
+            else
+                fprintf(stderr, "  [GPUHAKUX] perf title header parse"
+                                " failed: prebuild/record off\n");
+        }
         gipa = nv2a_hakux_host_loader(&custom);
         if (!gipa)
             return install_fallback("loader-null", 1);

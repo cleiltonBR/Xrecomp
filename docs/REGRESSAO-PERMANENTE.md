@@ -229,3 +229,33 @@ nova, conferir item a item:
       dark_rel_accepted parado em 10 na janela, rt_up sync
       62->73; máx. 2 presents segurados como antes), strings
       PT-BR/EN/FR v31, NOTICE v31; itens v23-v30 preservados
+- [ ] v32 (desempenho + save state + placa militar): threads do
+      transplante (decoder/render/timeline/pipelines) em todos os
+      núcleos permitidos, guest/executor nos núcleos rápidos
+      (RECOMP_HAKUX_WIDE_CORES=0 desfaz; máscara no log), shaders
+      assíncronos finalmente ligados no transplante pela opção
+      existente nos dois níveis, principal e por jogo (antes
+      compilava síncrono no gameplay), pré-compilação de pipelines
+      como opção própria nos dois níveis (principal e por jogo,
+      PT-BR, herdando o global, ligada por padrão,
+      RECOMP_GPU_PREBUILD_PIPELINES, log [SHADER] async/prebuild
+      global/jogo/efetivo; identidade do título preenchida do
+      header XBE antes do tap start -- sem ela o prebuild retornava
+      na hora e nenhum registro de pipelines era criado -- e base
+      persistente dos caches SPIR-V/pipeline/registro no save dir
+      do jogo, antes em /tmp lido a 0 bytes a cada sessão),
+      item da fila do decoder 48->16 bytes, landing adota em chunks
+      (2 locks/chunk) e test_and_clear solta o lock de landing entre
+      chunks de 128 páginas (atomicidade por página preservada),
+      instrumentação [GPUHAKUX3] dec busy/idle + picos de espera/
+      drain e perf(hash_ms/land_hold_ms/land_wait_ms); save state:
+      lift do menu dura o op inteiro incluindo retries (antes
+      re-segurava entre tentativas e fotografava o mesmo park point
+      interpretado do NV2A kick wait) e retry aceita também -8 com
+      "interpreter runs"; placa militar aprovada alcançável: toggle
+      "Overlay de desempenho" exporta RECOMP_OVERLAY (antes ninguém
+      exportava e só a pílula Java simples aparecia), pílula não
+      aparece mais, placa só cabeçalho + MÉDIA/MÍN/API, TODO texto
+      amarelo na cor do FPS, cantos arredondados com borda dourada
+      acompanhando a curva, ms com vírgula; strings PT-BR/EN/FR v32,
+      NOTICE v32; itens v23-v31 preservados

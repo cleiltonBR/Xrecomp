@@ -24,6 +24,21 @@ extern "C" {
  * left the affinity alone. */
 uint64_t recomp_host_cpus_init(void);
 
+/* The mask the process was allowed before recomp_host_cpus_init
+ * restricted it to the fast cores (0 when init never ran or left
+ * affinity alone). */
+uint64_t recomp_host_cpus_allowed_mask(void);
+
+/* The calling thread back on every core the process was allowed
+ * (v32: the hakuX transplant's decoder/render/timeline/pipeline
+ * threads -- the fast-core restriction was sized for the guest and
+ * the executor, and on a 2-prime-core phone every renderer thread
+ * inherited those same two cores and queued behind the guest).
+ * Tracked like recomp_host_cpus_track, so a resume restores the
+ * widened mask. Returns the mask now in effect, 0 when nothing
+ * changed (no restriction recorded, already wide, or refused). */
+uint64_t recomp_host_cpus_widen(void);
+
 /* The fast-core mask computed from a sysfs tree rooted at `root`
  * ("/sys/devices/system/cpu" on a real host; a test passes a fake one), among
  * the cores in `allowed`. Returns `allowed` itself when every core has the

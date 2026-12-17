@@ -67,6 +67,10 @@ static unsigned glyph(int c)
         {'|', 022222}, {',', 000024},
     };
     size_t i;
+    if (c == 0x100)             /* É (v32: MÉDIA) */
+        return 027647;
+    if (c == 0x101)             /* Í (v32: MÍN) */
+        return 027227;
     c = toupper((unsigned char)c);
     for (i = 0; i < sizeof t / sizeof t[0]; i++)
         if (t[i].c == c)
@@ -163,12 +167,10 @@ void perf_overlay_set_framegen(int state, uint32_t real_fps_centi, uint32_t show
 
 int perf_overlay_enabled(void)
 {
-    static int v = -1;
-    if (v < 0) {
-        const char *e = getenv("RECOMP_OVERLAY");
-        v = e && *e && strcmp(e, "0") != 0;   /* off unless asked for */
-    }
-    return v;
+    /* v32: read every time -- the in-game menu toggle sets
+     * RECOMP_OVERLAY in-process and must take effect at once. */
+    const char *e = getenv("RECOMP_OVERLAY");
+    return e && *e && strcmp(e, "0") != 0;   /* off unless asked for */
 }
 
 static long read_long(const char *path)
@@ -306,9 +308,9 @@ int perf_overlay_tick(uint64_t now_ms, uint64_t flips, uint32_t draws, const cha
             double mean, min;
             fps_window(now_ms, s_fps, &mean, &min);
             if (draws == PERF_OVERLAY_NO_DRAWS)
-                snprintf(s_lines[n++], LINE_CHARS, "MEDIA %.0f  MIN %.0f", mean, min);
+                snprintf(s_lines[n++], LINE_CHARS, "MÉDIA %.0f  MÍN %.0f", mean, min);
             else
-                snprintf(s_lines[n++], LINE_CHARS, "MEDIA %.0f  MIN %.0f  %s", mean, min,
+                snprintf(s_lines[n++], LINE_CHARS, "MÉDIA %.0f  MÍN %.0f  %s", mean, min,
                          gpu_api_name());
         }
         snprintf(s_lines[n++], LINE_CHARS, "CPU %.0f %%", (cpu - s_last_cpu_s) / dt * 100.0);
@@ -449,14 +451,14 @@ static int render_text(const char (*lines)[LINE_CHARS], int nlines, uint32_t fir
 
 /* ---- the FPS plate ------------------------------------------------------------------ */
 /* Dark olive-black, a gold left edge, the FPS figure large (glyphs x3), « FPS »
- * in spaced gold, the frame time at the right (the draw count under it, Xbox),
- * a divider, then the MEDIA/MIN/API line and the other lines, all on the plate. */
+ * spaced, the frame time at the right (the draw count under it, Xbox), a
+ * divider, then the MEDIA/MIN/API line and the other lines, all on the plate.
+ * v32 (Cleilton, 2026-12-16): EVERY text on the plate is the same yellow as
+ * « FPS » -- figure, ms, MEDIA/MIN/API and any extra line; no white text. */
 #define PLATE_BG    0xE6121710u
 #define PLATE_EDGE  0xFF3E4A2Eu
 #define PLATE_GOLD  0xFFD8B45Au
 #define PLATE_GOLD_DIM 0xFF8A7434u
-#define PLATE_INK   0xFFF4F7F0u
-#define PLATE_DIM   0xFFC2CDB8u
 
 static void plate_glyph(uint32_t *px, int w, int h, int x, int y, int c, int scale, uint32_t color)
 {
@@ -477,26 +479,32 @@ static void plate_glyph(uint32_t *px, int w, int h, int x, int y, int c, int sca
 static int plate_text(uint32_t *px, int w, int h, int x, int y, const char *s, int scale, int extra,
                       uint32_t color)
 {
-    int adv = 4 * scale + extra, i, n = (int)strlen(s);
-    if (px)
-        for (i = 0; i < n; i++)
-            plate_glyph(px, w, h, x + i * adv, y, s[i], scale, color);
+    int adv = 4 * scale + extra, i = 0, n = 0;
+    while (s[i]) {
+        int c = (unsigned char)s[i++];
+        if (c == 0xC3 && s[i]) {        /* UTF-8 É / Í */
+            c = (unsigned char)s[i] == 0x89 ? 0x100 :
+                (unsigned char)s[i] == 0x8D ? 0x101 : '?';
+            i++;
+        }
+        if (px)
+            plate_glyph(px, w, h, x + n * adv, y, c, scale, color);
+        n++;
+    }
     return n ? n * adv - scale - extra : 0;
 }
 
-/* The MEDIA line: its labels and the API in gold, the figures in ink. */
+/* The MEDIA line: labels, figures and API all in the plate yellow. */
 static void plate_media_line(uint32_t *px, int w, int h, int x, int y, const char *s)
 {
     int i = 0;
     while (s[i]) {
-        int j = i, gold;
+        int j = i;
         char word[16];
         while (s[j] && s[j] != ' ')
             j++;
         snprintf(word, sizeof word, "%.*s", j - i, s + i);
-        gold = !strcmp(word, "MEDIA") || !strcmp(word, "MIN") || !strcmp(word, "VULKAN") ||
-               !strcmp(word, "OPENGL") || !strcmp(word, "SOFTWARE");
-        plate_text(px, w, h, x + i * 4, y, word, 1, 0, gold ? PLATE_GOLD : PLATE_INK);
+        plate_text(px, w, h, x + i * 8, y, word, 2, 0, PLATE_GOLD);
         i = j;
         while (s[i] == ' ')
             i++;
@@ -505,76 +513,77 @@ static void plate_media_line(uint32_t *px, int w, int h, int x, int y, const cha
 
 static int render_plate(uint32_t **buf, int *out_w, int *out_h)
 {
-    char big[16] = "--", ms[16] = "--", draws[24] = "";
+    /* v32: exactly the approved plate -- header + MÉDIA/MÍN/API line,
+     * nothing else (the tick's debug lines stay in the log text). */
+    char big[16] = "--", ms[16] = "--";
     double fps = 0, frame_ms = 0;
-    unsigned nd = 0;
-    int have = sscanf(s_lines[0], "FPS %lf %lf MS DESENHOS %u", &fps, &frame_ms, &nd) >= 2;
-    int i, cols = 0, content_w, header_w, right_w, ms_w, w, h, x0 = 6, pad_y = 3;
+    int have = sscanf(s_lines[0], "FPS %lf %lf MS", &fps, &frame_ms) >= 2;
+    int i, content_w, header_w, right_w, ms_w, w, h, x0 = 6, pad_y = 3;
     int header_h = 17, lines_y, big_w, fps_w;
     uint32_t *px;
 
     if (have) {
+        char *dot;
         snprintf(big, sizeof big, "%.0f", fps);
         snprintf(ms, sizeof ms, "%.1f", frame_ms);
-        if (strstr(s_lines[0], "DESENHOS"))
-            snprintf(draws, sizeof draws, "DESENHOS %u", nd);
+        if ((dot = strchr(ms, '.')) != NULL)
+            *dot = ',';         /* PT-BR decimal, as in the preview */
     }
-    for (i = 1; i < s_nlines; i++) {
-        int l = (int)strlen(s_lines[i]);
-        if (l > cols)
-            cols = l;
-    }
-    content_w = cols ? cols * 4 - 1 : 0;
+    content_w = s_nlines > 1 ? plate_text(NULL, 0, 0, 0, 0, s_lines[1], 2, 0, 0) : 0;
     big_w = plate_text(NULL, 0, 0, 0, 0, big, 3, 0, 0);
     fps_w = plate_text(NULL, 0, 0, 0, 0, "FPS", 2, 3, 0);
     ms_w = plate_text(NULL, 0, 0, 0, 0, ms, 2, 0, 0) + 3 + plate_text(NULL, 0, 0, 0, 0, "MS", 1, 0, 0);
     right_w = ms_w;
-    if (draws[0]) {
-        int dw = plate_text(NULL, 0, 0, 0, 0, draws, 1, 0, 0);
-        if (dw > right_w)
-            right_w = dw;
-    }
     header_w = big_w + 4 + fps_w + 10 + right_w;
     w = x0 + (header_w > content_w ? header_w : content_w) + 4;
     lines_y = pad_y + header_h + 5;   /* divider at pad_y + header_h + 2 */
-    h = s_nlines > 1 ? lines_y + (s_nlines - 1) * 7 - 2 + pad_y : pad_y + header_h + pad_y;
+    h = s_nlines > 1 ? lines_y + 10 + pad_y : pad_y + header_h + pad_y;
     px = (uint32_t *)realloc(*buf, (size_t)w * (size_t)h * sizeof *px);
     if (!px)
         return 0;
     *buf = px;
     *out_w = w;
     *out_h = h;
-    for (i = 0; i < w * h; i++)
-        px[i] = PLATE_BG;
-    for (i = 0; i < w; i++) {   /* the plate's rim, gold on the left */
-        px[i] = px[(h - 1) * w + i] = PLATE_EDGE;
+    /* v32 (Cleilton, 2026-12-16): half-rounded plate -- real rounded
+     * corners, the gold left edge following the curve, transparent
+     * outside the radius. */
+    {
+        int r = h / 4;
+        int x, y;
+        if (r < 3)
+            r = 3;
+        if (r > 8)
+            r = 8;
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++) {
+                int cx = x < r ? r : (x >= w - r ? w - 1 - r : x);
+                int cy = y < r ? r : (y >= h - r ? h - 1 - r : y);
+                int dx = x - cx, dy = y - cy;
+                int d2 = dx * dx + dy * dy;
+                uint32_t c = PLATE_BG;
+                if (d2 > r * r)
+                    c = 0;      /* outside the rounded corner */
+                else if (x < 2)
+                    c = PLATE_GOLD;     /* left edge, following the curve */
+                else if (x == w - 1 || y == 0 || y == h - 1 || d2 > (r - 1) * (r - 1))
+                    c = PLATE_EDGE;
+                px[y * w + x] = c;
+            }
     }
-    for (i = 0; i < h; i++) {
-        px[i * w] = px[i * w + 1] = PLATE_GOLD;
-        px[i * w + w - 1] = PLATE_EDGE;
-    }
-    /* The header: figure, spaced gold FPS, frame time (and draws) at the right. */
-    plate_text(px, w, h, x0, pad_y + 1, big, 3, 0, PLATE_INK);
+    /* The header: figure, spaced FPS, frame time at the right -- all yellow. */
+    plate_text(px, w, h, x0, pad_y + 1, big, 3, 0, PLATE_GOLD);
     plate_text(px, w, h, x0 + big_w + 4, pad_y + 1, "FPS", 2, 3, PLATE_GOLD);
     {
-        int rx = w - 4 - right_w, mx = w - 4 - ms_w;
-        plate_text(px, w, h, mx, pad_y, ms, 2, 0, PLATE_INK);
+        int mx = w - 4 - ms_w;
+        plate_text(px, w, h, mx, pad_y, ms, 2, 0, PLATE_GOLD);
         plate_text(px, w, h, mx + ms_w - plate_text(NULL, 0, 0, 0, 0, "MS", 1, 0, 0), pad_y + 5, "MS", 1, 0,
                    PLATE_GOLD);
-        if (draws[0])
-            plate_text(px, w, h, rx, pad_y + 12, draws, 1, 0, PLATE_DIM);
     }
     if (s_nlines > 1) {
         int dy = pad_y + header_h + 2;
         for (i = x0; i < w - 4; i++)
             px[dy * w + i] = PLATE_GOLD_DIM;
-        for (i = 1; i < s_nlines; i++) {
-            int y = lines_y + (i - 1) * 7;
-            if (i == 1 && !strncmp(s_lines[i], "MEDIA ", 6))
-                plate_media_line(px, w, h, x0, y, s_lines[i]);
-            else
-                plate_text(px, w, h, x0, y, s_lines[i], 1, 0, PLATE_DIM);
-        }
+        plate_media_line(px, w, h, x0, lines_y, s_lines[1]);
     }
     return 1;
 }

@@ -120,6 +120,7 @@ public class ShellActivity extends SDLActivity {
         }
         ShaderWarmup.cancel(this);   // an N64 shader warm-up never runs next to a game (its GPU memory, its driver)
         applyAutoResume();
+        applyPerfOverlay();
         GamePerf.beginRun(this);   // the run summary (host_perf_line.h), for the « game » performance transaction
         applyCheats(rom != null);
         Console console = applyGameSettings(rom != null);
@@ -505,6 +506,15 @@ public class ShellActivity extends SDLActivity {
                                     + " effective=" + ("0".equals(asyncEffective == null ? "" : asyncEffective.trim())
                                                        ? "off(sync)" : "on")
                                     + " renderer=" + (effectiveGpu() == null ? "auto" : effectiveGpu()));
+        // v32: pipeline prebuild, same three-way proof (its own option, global + per-game, on by default).
+        String preGlobal = cfg == null ? null : cfg.get(RecompConfig.ENV_PREBUILD_PIPELINES);
+        String preGame = game.get(RecompConfig.ENV_PREBUILD_PIPELINES);
+        String preEffective = preGame != null ? preGame : preGlobal;
+        Log.i(LauncherActivity.TAG, "shell: [SHADER] prebuild global=" + asyncLabel(preGlobal)
+                                    + " game=" + asyncLabel(preGame)
+                                    + " effective=" + ("0".equals(preEffective == null ? "" : preEffective.trim())
+                                                       ? "off" : "on")
+                                    + " renderer=" + (effectiveGpu() == null ? "auto" : effectiveGpu()));
         return c;
     }
 
@@ -576,6 +586,22 @@ public class ShellActivity extends SDLActivity {
             Log.w(LauncherActivity.TAG, "shell: cannot set RECOMP_STATE_RESUME", e);
         }
         Log.i(LauncherActivity.TAG, "shell: resume where I left off " + (on ? "on" : fresh ? "off (Start)" : "off"));
+    }
+
+    /**
+     * RECOMP_OVERLAY for the runtime (perf_overlay.c): the approved military-plate FPS counter. v32: the
+     * in-game menu's « Overlay de desempenho » toggle (GameStore.perfOverlay, default off) is its one switch;
+     * before, nothing exported the variable and the plate could never appear -- the simple Java pill was the
+     * only counter. Who already turned the toggle on gets the plate with no further step.
+     */
+    private void applyPerfOverlay() {
+        boolean on = GameStore.perfOverlay(this);
+        try {
+            Os.setenv("RECOMP_OVERLAY", on ? "1" : "0", true);
+        } catch (ErrnoException e) {
+            Log.w(LauncherActivity.TAG, "shell: cannot set RECOMP_OVERLAY", e);
+        }
+        Log.i(LauncherActivity.TAG, "shell: military-plate FPS overlay " + (on ? "on" : "off"));
     }
 
     /**

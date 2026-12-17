@@ -95,6 +95,14 @@ void hle_host_mem_landed(uint32_t pa, uint32_t len);
  * protection, and the landing copy does not set them. */
 void hle_host_mem_land_lock(void);
 void hle_host_mem_land_unlock(void);
+/* v32: the calling renderer thread (decoder/render/timeline/pipeline
+ * workers) back on every core the process was allowed. The host
+ * restricts the runtime to the fast cores for the guest/executor;
+ * on a 2-prime-core phone every transplant thread inherited those
+ * two cores and queued behind the guest (wait_decoded 13.2 ms/flip
+ * in the v30 heavy stretch). RECOMP_HAKUX_WIDE_CORES=0 undoes.
+ * Returns the mask in effect, 0 when unchanged. */
+uint64_t hle_host_thread_widen(void);
 /* [pa, pa + len) protected again, so the guest's next store to a page is
  * seen (hle_mem_first_write), the pages still dirty for test_and_clear if
  * they were. */
