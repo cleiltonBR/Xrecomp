@@ -154,7 +154,14 @@ static double slot_mb(const char *path)
  * the op, bounded; any other refusal is returned as it is. */
 static int busy_retry(int rc, const char *reason, uint64_t t0)
 {
-    if (rc != XBOX_STATE_EBUSY || !reason || !strstr(reason, "already running"))
+    /* v31: also the interpreter refusal (a guest thread in code the
+     * interpreter runs, e.g. the NV2A kick wait: result=-21 in the
+     * v30 log, -8 in the menu): where the thread stands at the
+     * freeze instant decides, so wait for it to park in kernel/
+     * lifted code and recapture, bounded as below. The rewind
+     * already recovers on its next cycle; a one-shot save did not. */
+    if (rc != XBOX_STATE_EBUSY || !reason ||
+        (!strstr(reason, "already running") && !strstr(reason, "interpreter runs")))
         return 0;
     if (now_ms() - t0 >= OP_BUSY_WAIT_MS)
         return 0;

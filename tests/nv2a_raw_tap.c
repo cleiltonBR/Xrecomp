@@ -170,8 +170,13 @@ int main(void)
            == NV2A_HAKUX_PRESENT_HOLD_DARK_REL);
     assert(nv2a_hakux_present_decision2(13, 10, 23, 34, 0, 2)
            == NV2A_HAKUX_PRESENT_ACCEPT);
-    assert(nv2a_hakux_present_decision2(11, 10, 26, 34, 0, 0)
-           == NV2A_HAKUX_PRESENT_ACCEPT);   /* 76%: above the line */
+    /* v31: the v30 incomplete frame measured ~82% of its neighbours
+     * (mean 28 against 34), above the old 75% line and unheld; the
+     * line is 87.5% now, a mild 91% dip still passes. */
+    assert(nv2a_hakux_present_decision2(11, 10, 28, 34, 0, 0)
+           == NV2A_HAKUX_PRESENT_HOLD_DARK_REL);   /* 82%: v30 residue */
+    assert(nv2a_hakux_present_decision2(11, 10, 31, 34, 0, 0)
+           == NV2A_HAKUX_PRESENT_ACCEPT);   /* 91%: mild dip */
     assert(nv2a_hakux_present_decision2(11, 10, 14, 19, 0, 0)
            == NV2A_HAKUX_PRESENT_ACCEPT);   /* scene not lit enough */
     assert(nv2a_hakux_present_decision2(11, 10, 4, 34, 4, 0)

@@ -1096,7 +1096,7 @@ static int hakux_present(const Nv2aPresentSurface *now, int sync,
             s_present_dark_run);
         if (decision != NV2A_HAKUX_PRESENT_ACCEPT
                 || (s_present_last_mean >= 20u && mean_rgb > 8u
-                    && mean_rgb * 4u < s_present_last_mean * 3u)) {
+                    && mean_rgb * 8u < s_present_last_mean * 7u)) {   /* v31 line */
             /* v30 joined per-swap event for the log (ev=...). */
             s_ev_swap = swap_id; s_ev_mean = mean_rgb;
             s_ev_last_mean = s_present_last_mean;

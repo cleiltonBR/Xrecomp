@@ -85,6 +85,16 @@ void hle_host_mem_set_dirty(uint32_t pa, uint32_t len);
  * barrier drops it when the guest takes the memory), the pages' protection
  * left as it is. */
 void hle_host_mem_landed(uint32_t pa, uint32_t len);
+/* v31: a landing's copy into guest RAM (memcpy rows + landed adoption)
+ * runs between these; the host's hash-based write tests
+ * (hle_host_mem_dirty/test_and_clear) wait it out, so a half-landed
+ * framebuffer never hashes as a guest write and gets uploaded back
+ * over the GPU image (the v30 incomplete-frame/tearing residue:
+ * rt_up sync still rising ~0.55/s, world without HUD/fog). The
+ * original host needs no such lock: its dirty bits are page
+ * protection, and the landing copy does not set them. */
+void hle_host_mem_land_lock(void);
+void hle_host_mem_land_unlock(void);
 /* [pa, pa + len) protected again, so the guest's next store to a page is
  * seen (hle_mem_first_write), the pages still dirty for test_and_clear if
  * they were. */

@@ -952,6 +952,14 @@ static bool rt_cpu_upload(uint32_t id, bool used)
         return false;
     }
     coh_pend_wait(o->d.pa, o->d.pitch * o->d.h);
+    /* v31: a landing of this target in flight is not a CPU write.
+     * Its copy + clean adoption run under the host land lock and
+     * obj_written's hash tests wait that lock out (host.h), so a
+     * half-landed framebuffer never hashes as written and uploads
+     * back over the GPU image -- the v30 incomplete frame (world,
+     * no HUD/fog) and torn top band. No wait on the landing's
+     * timeline value here: that could stall the decoder a frame
+     * whenever a writeback is routinely in flight. */
     if (!obj_written(o)) {
         return false;
     }

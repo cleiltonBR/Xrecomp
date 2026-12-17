@@ -566,4 +566,21 @@ GPL-3.0-or-later — adapted from hakuX (the Vulkan renderer)
   logger's 1023-char cap. Same origin, branch/commit and
   GPL-3.0-or-later licence as above.
 
+  v31 (landing coherence): a render-target landing copies rows
+  into guest RAM on the timeline thread and only then is adopted
+  clean, while the decoder's hash-based write test could hash the
+  half-landed framebuffer, read it as a CPU write and upload it
+  back over the GPU image -- the v30 residue (incomplete frame
+  without HUD/fog at ~82% of neighbour luminance, a torn top band;
+  rt_up sync still rising, dark_rel_accepted unmoved in the video
+  window). The landing copy + adoption now run under a host lock
+  the hash tests wait out (land_waits in the log; no decoder wait
+  on the landing value, which could stall it a frame), a bounded
+  save-state retry also covers the interpreter refusal
+  (result=-21/-8, guest thread in the NV2A kick wait), and the
+  relative-dark presenter
+  line rises 75% -> 87.5% to cover the measured drop (max 2
+  presents held, as before). Same origin, branch/commit and
+  GPL-3.0-or-later licence as above.
+
 Contributors to xboxrecomp itself are credited in CONTRIBUTORS.md.

@@ -312,7 +312,31 @@ void hle_va_store(uint32_t va, uint32_t len)
  * snapshot: dirty. The hash is not adopted here (test_and_clear owns
  * adoption); a guest write after this check is still seen by the
  * edge-hash compare it gates, and by the next test_and_clear. */
+/* v31 landing exclusion (see host.h): held across a landing's
+ * memcpy into guest RAM + snapshot adoption; hash tests wait. */
+static pthread_mutex_t s_land_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t s_land_waits;
+void hle_host_mem_land_lock(void) { pthread_mutex_lock(&s_land_mu); }
+void hle_host_mem_land_unlock(void) { pthread_mutex_unlock(&s_land_mu); }
+static bool hle_host_mem_dirty_locked(uint32_t pa);
+static bool hle_host_mem_test_and_clear_locked(uint32_t pa, uint32_t len);
+static void land_test_lock(void)
+{
+    if (pthread_mutex_trylock(&s_land_mu) != 0) {
+        s_land_waits++;         /* a landing was in flight */
+        pthread_mutex_lock(&s_land_mu);
+    }
+}
+
 bool hle_host_mem_dirty(uint32_t pa)
+{
+    bool r;
+    land_test_lock();
+    r = hle_host_mem_dirty_locked(pa);
+    pthread_mutex_unlock(&s_land_mu);
+    return r;
+}
+static bool hle_host_mem_dirty_locked(uint32_t pa)
 {
     uint32_t page;
     PageSnap snap;
@@ -337,6 +361,14 @@ bool hle_host_mem_dirty(uint32_t pa)
 bool hle_host_mem_open(uint32_t pa) { (void)pa; return true; }
 
 bool hle_host_mem_test_and_clear(uint32_t pa, uint32_t len)
+{
+    bool r;
+    land_test_lock();
+    r = hle_host_mem_test_and_clear_locked(pa, len);
+    pthread_mutex_unlock(&s_land_mu);
+    return r;
+}
+static bool hle_host_mem_test_and_clear_locked(uint32_t pa, uint32_t len)
 {
     /* v27: two locks per chunk of pages, not two per page (~1950
      * pages/frame in the v26 log). Snapshot the chunk under the lock,
@@ -720,7 +752,7 @@ void nv2a_hakux_host_log(void)
         " resolve(named=%llu contig=%llu dma=%llu refused=%llu)"
         " hash(pages=%llu cached=%llu changed=%llu invalidations=%llu)"
         " notify(set_dirty=%llu landed=%llu landed_adopted_pages=%llu"
-        " landed_edge_pages=%llu"
+        " landed_edge_pages=%llu land_waits=%llu"
         " va_store=%llu rearm=%llu"
         " noaccess=%llu/%up) query(dirty=%llu test_clear=%llu)"
         " regs(read_real=%llu read_shadow=%llu write=%llu filtered=%llu)"
@@ -740,6 +772,7 @@ void nv2a_hakux_host_log(void)
         (unsigned long long)s_notify_landed,
         (unsigned long long)s_landed_adopted_pages,
         (unsigned long long)s_landed_edge_pages,
+        (unsigned long long)s_land_waits,
         (unsigned long long)s_notify_va_store,
         (unsigned long long)s_notify_rearm,
         (unsigned long long)s_notify_noaccess, noaccess_pages,

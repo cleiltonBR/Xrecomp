@@ -163,6 +163,9 @@ static const uint8_t *land_src(uint32_t off, uint32_t len)
 
 static void land_one(const LandEnt *e)
 {
+    /* v31: the copy into guest RAM and its landed adoption are one
+     * step for the host's hash write tests (host.h land lock). */
+    hle_host_mem_land_lock();
     bool landed = e->kind == LAND_NOTE;
     if (e->kind == LAND_ROWS || e->kind == LAND_SWZ) {
         uint8_t *dst = e->copied ? hle_pa_ptr(e->pa, e->len) : NULL;
@@ -192,6 +195,7 @@ static void land_one(const LandEnt *e)
     if (e->done) {
         e->done(e->token, landed);
     }
+    hle_host_mem_land_unlock();
 }
 
 /* The landings the GPU has finished (v), in their order: whoever publishes v

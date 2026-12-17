@@ -175,8 +175,14 @@ static inline int nv2a_hakux_present_decision2(uint32_t swap_id,
         return NV2A_HAKUX_PRESENT_HOLD_STALE;
     if (last_mean_rgb >= 20u && mean_rgb <= 8u && black_run < 4u)
         return NV2A_HAKUX_PRESENT_HOLD_BLACK;
+    /* v31: line raised 75% -> 87.5%: the v30 video's incomplete
+     * frames (world without HUD/weapon/fog, t=3.08/4.53 s) measured
+     * only ~18% under their neighbours, above the old line, so they
+     * were neither held nor counted (dark_rel_accepted never moved
+     * in the video window). A real darkening is gradual frame to
+     * frame; at most 2 presents are delayed either way. */
     if (last_mean_rgb >= 20u && mean_rgb > 8u
-            && mean_rgb * 4u < last_mean_rgb * 3u && dark_run < 2u)
+            && mean_rgb * 8u < last_mean_rgb * 7u && dark_run < 2u)
         return NV2A_HAKUX_PRESENT_HOLD_DARK_REL;
     return NV2A_HAKUX_PRESENT_ACCEPT;
 }

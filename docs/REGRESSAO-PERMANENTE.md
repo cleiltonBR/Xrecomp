@@ -214,3 +214,18 @@ nova, conferir item a item:
       [GPUHAKUX] + [GPUHAKUX2] present2/rt_up/vb/get_drain/ev (a
       linha única v29 tinha 1068 chars e o logger cortava em 1023),
       strings PT-BR/EN/FR v30, NOTICE v30; itens v23-v29 preservados
+- [ ] Vulkan (HakuX) v31 (coerência de landing, GPL-3.0-or-later):
+      cópia do landing do alvo de renderização na RAM guest +
+      adoção limpa serializadas contra os testes de escrita por
+      hash (hle_host_mem_land_lock/unlock, contador land_waits no
+      log; framebuffer meio aterrissado não hasheia como escrita
+      da CPU; sem espera no decoder, que travaria ~1 frame com
+      writeback em voo), retry limitado do save state também na
+      recusa do interpretador (result=-21/-8, thread em NV2A kick
+      wait; espera 50 ms e recaptura até 1,5 s), linha dark-relativa do
+      presenter 75% -> 87,5% (resíduo v30 medido no vídeo:
+      quadro incompleto sem HUD/arma/neblina a ~82% da luminância
+      vizinha em 3,08/4,53 s + faixa superior rasgada em 7,71 s,
+      dark_rel_accepted parado em 10 na janela, rt_up sync
+      62->73; máx. 2 presents segurados como antes), strings
+      PT-BR/EN/FR v31, NOTICE v31; itens v23-v30 preservados
