@@ -161,6 +161,21 @@ void nv2a_raw_sync_point(int why)
         nv2a_raw_active->sync_point(why);
 }
 
+int nv2a_raw_semaphore_release(uint32_t va, uint32_t value)
+{
+    if (nv2a_raw_draws_flag && nv2a_raw_active
+            && nv2a_raw_active->semaphore_release)
+        return nv2a_raw_active->semaphore_release(va, value);
+    return 0;
+}
+
+int nv2a_raw_report(uint32_t at, uint64_t stamp, uint32_t count)
+{
+    if (nv2a_raw_draws_flag && nv2a_raw_active && nv2a_raw_active->report)
+        return nv2a_raw_active->report(at, stamp, count);
+    return 0;
+}
+
 int nv2a_raw_present(const Nv2aPresentSurface *now, int sync,
                      Nv2aPresentSurface *ready)
 {

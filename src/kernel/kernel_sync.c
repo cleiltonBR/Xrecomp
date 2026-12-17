@@ -295,35 +295,58 @@ static void expired_note(const char *who, HANDLE h, DWORD ms, uint64_t frozen_ns
 DWORD xbox_GuestTimedWait(DWORD (*wait)(void *ctx, DWORD ms), void *ctx, DWORD ms, const char *who, HANDLE h)
 {
     uint64_t f0, frozen = 0;
-    DWORD r;
+    DWORD r, remaining = ms;
     int rounds = 0;
 
-    if (ms == 0 || ms == INFINITE || !xbox_ParkThisThreadIsGuest())
+    if (ms == 0 || !xbox_ParkThisThreadIsGuest())
         return wait(ctx, ms);
+    /* v33: guest waits run in 50 ms slices so a same-run load can wake
+     * a thread parked in an untimed wait on an event only another guest
+     * thread signals (xbox_ParkAbandonWait): while frozen that signal
+     * can never come, and the load refused every time. The slice only
+     * re-waits on WAIT_TIMEOUT, so signal consumption, wait-all/any and
+     * alertable APC delivery keep their meaning; the abandon return is
+     * internal (the load restores the thread's registers before the
+     * thaw, so the guest never sees it). */
     f0 = xbox_ParkFrozenNs();
-    r = wait(ctx, ms);
-    while (r == WAIT_TIMEOUT && frozen_waits_on() && rounds < FROZEN_ROUNDS) {
-        uint64_t f1, d;
-        DWORD more;
-
-        xbox_ParkWaitThaw(THAW_WAIT_MS);
-        if (xbox_ParkFreezeInForce())
-            break;                      /* let expire, not parked, or a stuck freezer: as before */
-        f1 = xbox_ParkFrozenNs();
-        d = f1 - f0;
-        if (d < FROZEN_MIN_NS)
+    for (;;) {
+        DWORD slice;
+        if (xbox_ParkWaitAbandoned())
+            return XBOX_WAIT_LOAD_ABANDON;
+        slice = remaining == INFINITE || remaining > 50 ? 50 : remaining;
+        r = wait(ctx, slice);
+        if (xbox_ParkWaitAbandoned())
+            return XBOX_WAIT_LOAD_ABANDON;
+        if (r != WAIT_TIMEOUT)
+            return r;
+        if (remaining == INFINITE)
+            continue;
+        remaining -= slice;
+        if (remaining)
+            continue;
+        /* The guest timeout ran out: give back frozen time (WP-1). */
+        if (!frozen_waits_on() || rounds >= FROZEN_ROUNDS)
             break;
-        frozen += d;
-        f0 = f1;
-        more = (DWORD)((d + 999999ull) / 1000000ull);
-        if (more > ms)
-            more = ms;
-        rounds++;
-        r = wait(ctx, more);
+        {
+            uint64_t f1, d;
+            xbox_ParkWaitThaw(THAW_WAIT_MS);
+            if (xbox_ParkFreezeInForce())
+                break;                  /* let expire, not parked, or a stuck freezer: as before */
+            f1 = xbox_ParkFrozenNs();
+            d = f1 - f0;
+            if (d < FROZEN_MIN_NS)
+                break;
+            frozen += d;
+            f0 = f1;
+            remaining = (DWORD)((d + 999999ull) / 1000000ull);
+            if (remaining > ms)
+                remaining = ms;
+            rounds++;
+        }
     }
-    if (r == WAIT_TIMEOUT && who)   /* a delay (who NULL) always expires: nothing to note */
+    if (who)   /* a delay (who NULL) always expires: nothing to note */
         expired_note(who, h, ms, frozen + (xbox_ParkFrozenNs() - f0), rounds);
-    return r;
+    return WAIT_TIMEOUT;
 }
 
 typedef struct { HANDLE h; BOOL alertable; } WaitOne;

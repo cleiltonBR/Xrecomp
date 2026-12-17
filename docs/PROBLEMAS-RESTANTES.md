@@ -8,7 +8,17 @@ o teste dele no aparelho provar a correção.
 ## Pendentes
 
 - [ ] **1. Desempenho — quedas grandes de FPS durante a gameplay.**
-  Em andamento na v32 (não resolvido). Evidência atual: gameplay entre
+  Em andamento na v33 (não resolvido). Teste da v32 (2026-12-17, prints +
+  log xrecomp-diag_2_9nzi.zip): FPS ainda caindo (22 fps/45,1 ms média
+  25 mín 21; 29 fps média 14 mín 0; heartbeat 26–28 fps, busy 35,9
+  ms/frame, p99 46 ms), sem regressão de glitch (stale=0). Async/cache
+  confirmados ligados e compile síncrono zerado em gameplay, mas o
+  parse do header do título lia a view contígua em vez da RAM guest
+  (prebuild/record mortos, prebuilt=0 nas duas sessões) e o executor
+  passava 15,8 ms/flip bloqueado em drains (11,7 de semáforo/report).
+  v33: ponteiro do header corrigido + fallback title_id, semáforo/
+  report assíncronos no decoder (RECOMP_HAKUX_ASYNC_SEM=0 desfaz),
+  dirty() com cache de epoch. Evidência anterior: gameplay entre
   25 e 27 fps no log da v30 e relato de quedas grandes no teste da v31.
   Observação de Cleilton em 2026-12-16: as quedas acontecem às vezes ao
   disparar a arma. Auditoria da v32 achou a compilação assíncrona de
@@ -27,10 +37,19 @@ o teste dele no aparelho provar a correção.
   Descobrir por que a geração de quadros não entra em ação no caminho
   Vulkan (HakuX). Critério de saída: multiplicação de quadros visível no
   overlay/log com o LSFG ligado, sem quebrar imagem nem desempenho.
-- [ ] **4. Save state não salva nem carrega.**
-  Relato de Cleilton em 2026-12-16: toda tentativa diz que não é
+- [ ] **4. Save state salva, mas não carrega.**
+  Relato de Cleilton em 2026-12-16: toda tentativa dizia que não era
   permitido naquele ponto do jogo, tanto para salvar quanto para
-  carregar. Investigação/correção na v32, sem declarar resolvido.
+  carregar. Na v32 passou a salvar; o load manual recusou 4 vezes
+  (log 2026-12-17): thread guest 1006 esperando em NtWaitForSingleObjectEx
+  (kernel call 234) num evento que só outra thread guest sinaliza —
+  congelado, nunca retorna, e o settle do load exigia o retorno.
+  Correção na v33, sem declarar resolvido: waits do guest em fatias
+  de 50 ms e o load acorda a thread até o fim da chamada (só depois
+  de prechecks + captura de backup; registros restaurados do estado,
+  ou do backup se uma seção falhar). Recusa distinta no auto-resume
+  (frame 11 via tail jump, não resumível em outra execução): v33
+  recaptura até 4 vezes com o guest rodando; validação intacta.
   Critério de saída: salvar e recarregar um save state manual
   durante a gameplay, voltando ao mesmo ponto, provado no aparelho.
 - [ ] **5. Overlay de FPS em placa militar como aprovado.**
@@ -40,8 +59,15 @@ o teste dele no aparelho provar a correção.
   não está implementado como na prévia. Ajuste de Cleilton em
   2026-12-16: mesmo formato e cores da placa, mas TODO o texto amarelo
   na cor do "FPS" (número, ms e linha Média/Mín/API, sem texto branco);
-  referência `xrecomp-placa-militar-arredondada.png`; cantos arredondados, estilo meio arredondado pedido por Cleilton em 2026-12-16 22:10. Correção na v32, sem
-  declarar resolvido. Critério de saída: placa visível nesse formato,
+  referência `xrecomp-placa-militar-arredondada.png`; cantos arredondados, estilo meio arredondado pedido por Cleilton em 2026-12-16 22:10. Na v32 a placa
+  apareceu amarela e arredondada, mas com letras pixelizadas (fonte
+  3x5 escalada) e cortada à direita ("HAKUX" virava "HAKI": palavras
+  posicionadas por índice de byte, É/Í de 2 bytes empurravam a linha).
+  v33: letras lisas com anti-aliasing (glifos Liberation Sans Bold
+  rasterizados no tamanho final, plate_font.h), linha medida e
+  desenhada com os mesmos advances, margem real do canto, escala por
+  altura com filtro linear; prévia do código real em
+  `xrecomp-placa-v33-previa.png`. Sem declarar resolvido. Critério de saída: placa visível nesse formato,
   texto todo amarelo, durante a gameplay no Vulkan (HakuX), provado no
   aparelho.
 

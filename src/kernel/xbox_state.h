@@ -336,6 +336,7 @@ typedef struct XboxStateLoadStats {
     int reissued;            /* threads whose call is made again (the state had them inside it) */
     char reason[256];        /* why it was refused or failed, or "" */
     int reentered;           /* threads at another call chain than in the state, re-entering the state's (XBA-294) */
+    int woken;               /* v33: threads woken out of a kernel wait to load */
 } XboxStateLoadStats;
 
 /* Freezes every guest thread (timeout_ms for the freeze, and again for the waits in progress to end), loads the

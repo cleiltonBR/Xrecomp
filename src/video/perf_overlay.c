@@ -1,7 +1,7 @@
 /* Performance overlay (perf_overlay.h). A dark olive « military plate » in the
  * top-left corner (gold left edge, the FPS figure large, frame time at the
  * right, a MEDIA/MIN/API line under it, the other figures below on the same
- * plate), text in a built-in 3x5 pixel font scaled to the output; the figures
+ * plate), plate text anti-aliased (plate_font.h), the shader badge in a built-in 3x5 pixel font; the figures
  * come from /proc and /sys where the host has them (Linux, Android) and
  * getrusage elsewhere, refreshed twice a second. The shader badge keeps the
  * plain translucent box. */
@@ -10,6 +10,7 @@
 #include "host_shader_progress.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -450,142 +451,194 @@ static int render_text(const char (*lines)[LINE_CHARS], int nlines, uint32_t fir
 }
 
 /* ---- the FPS plate ------------------------------------------------------------------ */
-/* Dark olive-black, a gold left edge, the FPS figure large (glyphs x3), « FPS »
- * spaced, the frame time at the right (the draw count under it, Xbox), a
- * divider, then the MEDIA/MIN/API line and the other lines, all on the plate.
- * v32 (Cleilton, 2026-12-16): EVERY text on the plate is the same yellow as
- * « FPS » -- figure, ms, MEDIA/MIN/API and any extra line; no white text. */
+/* Dark olive-black, a gold left edge, the FPS figure large, « FPS » spaced,
+ * the frame time at the right, a divider, then the MEDIA/MIN/API line, all
+ * on the plate. v32 (Cleilton, 2026-12-16): EVERY text on the plate is the
+ * same yellow as « FPS » -- figure, ms, MEDIA/MIN/API; no white text; half-
+ * rounded corners with the gold edge following the curve, exactly the
+ * approved preview. v33 (Cleilton, 2026-12-17): the letters are SMOOTH, as
+ * in that preview -- anti-aliased glyphs (plate_font.h, Liberation Sans
+ * Bold rasterised at the exact sizes drawn) instead of the 3x5 pixel font
+ * scaled up, which he rejected as pixelated. The plate is rendered at
+ * final size (about 460x140 px) and drawn scaled by height with linear
+ * filtering (perf_overlay_scale_for_height), so the anti-aliasing survives
+ * to the screen. The media line is measured and drawn with the same
+ * advances (v32 positioned its words by byte index, so the two-byte É/Í
+ * pushed HAKUX off the plate's right edge). */
+#include "plate_font.h"
+
 #define PLATE_BG    0xE6121710u
 #define PLATE_EDGE  0xFF3E4A2Eu
 #define PLATE_GOLD  0xFFD8B45Au
 #define PLATE_GOLD_DIM 0xFF8A7434u
 
-static void plate_glyph(uint32_t *px, int w, int h, int x, int y, int c, int scale, uint32_t color)
+enum { PLATE_BIG, PLATE_MID, PLATE_SMALL };
+
+static const PlateGlyph *plate_glyph_for(int size, int code, int *space_adv)
 {
-    unsigned g = glyph(c);
-    int r, b, dy, dx;
-    for (r = 0; r < 5; r++)
-        for (b = 0; b < 3; b++)
-            if (g >> ((4 - r) * 3 + (2 - b)) & 1)
-                for (dy = 0; dy < scale; dy++)
-                    for (dx = 0; dx < scale; dx++) {
-                        int xx = x + b * scale + dx, yy = y + r * scale + dy;
-                        if (xx >= 0 && xx < w && yy >= 0 && yy < h)
-                            px[yy * w + xx] = color;
-                    }
+    const PlateGlyph *t;
+    size_t i, n;
+    switch (size) {
+    case PLATE_BIG:   t = plate_glyphs_big;   n = PLATE_GLYPHS_BIG_N;   *space_adv = PLATE_SPACE_BIG;   break;
+    case PLATE_MID:   t = plate_glyphs_mid;   n = PLATE_GLYPHS_MID_N;   *space_adv = PLATE_SPACE_MID;   break;
+    default:          t = plate_glyphs_small; n = PLATE_GLYPHS_SMALL_N; *space_adv = PLATE_SPACE_SMALL; break;
+    }
+    for (i = 0; i < n; i++)
+        if (t[i].code == code)
+            return &t[i];
+    return NULL;
 }
 
-/* s at scale with extra pixels between letters; returns its width. px NULL: measure only. */
-static int plate_text(uint32_t *px, int w, int h, int x, int y, const char *s, int scale, int extra,
-                      uint32_t color)
+/* Next UTF-8 code point (the plate's texts are ASCII + É/Í); advances *pp. */
+static int plate_next_code(const char **pp)
 {
-    int adv = 4 * scale + extra, i = 0, n = 0;
-    while (s[i]) {
-        int c = (unsigned char)s[i++];
-        if (c == 0xC3 && s[i]) {        /* UTF-8 É / Í */
-            c = (unsigned char)s[i] == 0x89 ? 0x100 :
-                (unsigned char)s[i] == 0x8D ? 0x101 : '?';
-            i++;
+    const unsigned char *s = (const unsigned char *)*pp;
+    int c = *s++;
+    if (c >= 0xC2 && c < 0xE0 && (*s & 0xC0) == 0x80) {
+        c = ((c & 0x1F) << 6) | (*s++ & 0x3F);
+    } else if (c >= 0x80) {
+        while ((*s & 0xC0) == 0x80)
+            s++;
+        c = '?';
+    }
+    *pp = (const char *)s;
+    return c;
+}
+
+/* Blend color over px[yy*w+xx] with coverage a (0..255). */
+static void plate_blend(uint32_t *px, int w, int h, int xx, int yy, uint32_t color, int a)
+{
+    uint32_t dst;
+    int dr, dg, db, da;
+    if (a <= 0 || xx < 0 || xx >= w || yy < 0 || yy >= h)
+        return;
+    dst = px[yy * w + xx];
+    da = (int)(dst >> 24);
+    dr = (int)(dst >> 16) & 0xFF;
+    dg = (int)(dst >> 8) & 0xFF;
+    db = (int)dst & 0xFF;
+    dr += (((int)(color >> 16) & 0xFF) - dr) * a / 255;
+    dg += (((int)(color >> 8) & 0xFF) - dg) * a / 255;
+    db += (((int)color & 0xFF) - db) * a / 255;
+    da += ((int)(color >> 24) - da) * a / 255;
+    px[yy * w + xx] = ((uint32_t)da << 24) | ((uint32_t)dr << 16) | ((uint32_t)dg << 8) | (uint32_t)db;
+}
+
+/* s at size with extra px of letter-spacing, baseline at y; returns its
+ * width. px NULL: measure only. */
+static int plate_text(uint32_t *px, int w, int h, int x, int y, const char *s, int size,
+                      int extra, uint32_t color)
+{
+    int pen = x;
+    const char *p = s;
+    while (*p) {
+        int space_adv, code = plate_next_code(&p);
+        const PlateGlyph *g;
+        if (code == ' ') {
+            (void)plate_glyph_for(size, '0', &space_adv);
+            pen += space_adv + extra;
+            continue;
         }
-        if (px)
-            plate_glyph(px, w, h, x + n * adv, y, c, scale, color);
-        n++;
+        g = plate_glyph_for(size, code, &space_adv);
+        if (!g) {               /* not in the atlas: a blank advance, never a crash */
+            pen += space_adv + extra;
+            continue;
+        }
+        if (px && g->alpha) {
+            int r, c;
+            for (r = 0; r < g->h; r++)
+                for (c = 0; c < g->w; c++)
+                    plate_blend(px, w, h, pen + g->x0 + c, y + g->y0 + r, color,
+                                g->alpha[r * g->w + c]);
+        }
+        pen += g->adv + extra;
     }
-    return n ? n * adv - scale - extra : 0;
-}
-
-/* The MEDIA line: labels, figures and API all in the plate yellow. */
-static void plate_media_line(uint32_t *px, int w, int h, int x, int y, const char *s)
-{
-    int i = 0;
-    while (s[i]) {
-        int j = i;
-        char word[16];
-        while (s[j] && s[j] != ' ')
-            j++;
-        snprintf(word, sizeof word, "%.*s", j - i, s + i);
-        plate_text(px, w, h, x + i * 8, y, word, 2, 0, PLATE_GOLD);
-        i = j;
-        while (s[i] == ' ')
-            i++;
-    }
+    return pen > x ? pen - x - extra : 0;
 }
 
 static int render_plate(uint32_t **buf, int *out_w, int *out_h)
 {
     /* v32: exactly the approved plate -- header + MÉDIA/MÍN/API line,
      * nothing else (the tick's debug lines stay in the log text). */
-    char big[16] = "--", ms[16] = "--";
+    char big[16] = "--", ms[24] = "-- ms";
     double fps = 0, frame_ms = 0;
     int have = sscanf(s_lines[0], "FPS %lf %lf MS", &fps, &frame_ms) >= 2;
-    int i, content_w, header_w, right_w, ms_w, w, h, x0 = 6, pad_y = 3;
-    int header_h = 17, lines_y, big_w, fps_w;
+    int i, content_w, header_w, ms_w, w, h;
+    const int pad_l = 34, pad_r = 26, pad_t = 14, pad_b = 14;
+    const int header_base = pad_t + 46;          /* big cap height ~45 */
+    const int divider_y = header_base + 16;
+    const int media_base = divider_y + 34;       /* small cap height ~23 */
     uint32_t *px;
 
     if (have) {
         char *dot;
         snprintf(big, sizeof big, "%.0f", fps);
-        snprintf(ms, sizeof ms, "%.1f", frame_ms);
+        snprintf(ms, sizeof ms, "%.1f ms", frame_ms);
         if ((dot = strchr(ms, '.')) != NULL)
             *dot = ',';         /* PT-BR decimal, as in the preview */
     }
-    content_w = s_nlines > 1 ? plate_text(NULL, 0, 0, 0, 0, s_lines[1], 2, 0, 0) : 0;
-    big_w = plate_text(NULL, 0, 0, 0, 0, big, 3, 0, 0);
-    fps_w = plate_text(NULL, 0, 0, 0, 0, "FPS", 2, 3, 0);
-    ms_w = plate_text(NULL, 0, 0, 0, 0, ms, 2, 0, 0) + 3 + plate_text(NULL, 0, 0, 0, 0, "MS", 1, 0, 0);
-    right_w = ms_w;
-    header_w = big_w + 4 + fps_w + 10 + right_w;
-    w = x0 + (header_w > content_w ? header_w : content_w) + 4;
-    lines_y = pad_y + header_h + 5;   /* divider at pad_y + header_h + 2 */
-    h = s_nlines > 1 ? lines_y + 10 + pad_y : pad_y + header_h + pad_y;
+    content_w = s_nlines > 1 ? plate_text(NULL, 0, 0, 0, 0, s_lines[1], PLATE_SMALL, 1, 0) : 0;
+    ms_w = plate_text(NULL, 0, 0, 0, 0, ms, PLATE_MID, 0, 0);
+    header_w = plate_text(NULL, 0, 0, 0, 0, big, PLATE_BIG, 0, 0) + 20
+             + plate_text(NULL, 0, 0, 0, 0, "FPS", PLATE_MID, 10, 0) + 44 + ms_w;
+    w = pad_l + (header_w > content_w ? header_w : content_w) + pad_r;
+    h = s_nlines > 1 ? media_base + pad_b : divider_y + pad_b - 8;
     px = (uint32_t *)realloc(*buf, (size_t)w * (size_t)h * sizeof *px);
     if (!px)
         return 0;
     *buf = px;
     *out_w = w;
     *out_h = h;
-    /* v32 (Cleilton, 2026-12-16): half-rounded plate -- real rounded
-     * corners, the gold left edge following the curve, transparent
-     * outside the radius. */
+    /* Half-rounded plate: rounded corners with anti-aliased coverage, the
+     * gold left edge following the curve, transparent outside the radius. */
     {
-        int r = h / 4;
+        const int r = 28;
         int x, y;
-        if (r < 3)
-            r = 3;
-        if (r > 8)
-            r = 8;
         for (y = 0; y < h; y++)
             for (x = 0; x < w; x++) {
                 int cx = x < r ? r : (x >= w - r ? w - 1 - r : x);
                 int cy = y < r ? r : (y >= h - r ? h - 1 - r : y);
                 int dx = x - cx, dy = y - cy;
-                int d2 = dx * dx + dy * dy;
+                /* signed distance to the rounded-rect edge, in px */
+                double d = sqrt((double)(dx * dx + dy * dy)) - r;
+                int cov = d <= -0.5 ? 255 : d >= 0.5 ? 0 : (int)((0.5 - d) * 255);
                 uint32_t c = PLATE_BG;
-                if (d2 > r * r)
-                    c = 0;      /* outside the rounded corner */
-                else if (x < 2)
+                px[y * w + x] = 0;
+                if (!cov)
+                    continue;
+                if (x < 6)
                     c = PLATE_GOLD;     /* left edge, following the curve */
-                else if (x == w - 1 || y == 0 || y == h - 1 || d2 > (r - 1) * (r - 1))
+                else if (x >= w - 2 || y < 2 || y >= h - 2 || d > -2.0)
                     c = PLATE_EDGE;
-                px[y * w + x] = c;
+                plate_blend(px, w, h, x, y, c, cov);
             }
     }
-    /* The header: figure, spaced FPS, frame time at the right -- all yellow. */
-    plate_text(px, w, h, x0, pad_y + 1, big, 3, 0, PLATE_GOLD);
-    plate_text(px, w, h, x0 + big_w + 4, pad_y + 1, "FPS", 2, 3, PLATE_GOLD);
+    /* The header: figure, spaced FPS, frame time at the right -- all yellow,
+     * one shared baseline as in the preview. */
     {
-        int mx = w - 4 - ms_w;
-        plate_text(px, w, h, mx, pad_y, ms, 2, 0, PLATE_GOLD);
-        plate_text(px, w, h, mx + ms_w - plate_text(NULL, 0, 0, 0, 0, "MS", 1, 0, 0), pad_y + 5, "MS", 1, 0,
-                   PLATE_GOLD);
+        int big_w = plate_text(px, w, h, pad_l, header_base, big, PLATE_BIG, 0, PLATE_GOLD);
+        plate_text(px, w, h, pad_l + big_w + 20, header_base, "FPS", PLATE_MID, 10, PLATE_GOLD);
+        plate_text(px, w, h, w - pad_r - ms_w, header_base, ms, PLATE_MID, 0, PLATE_GOLD);
     }
     if (s_nlines > 1) {
-        int dy = pad_y + header_h + 2;
-        for (i = x0; i < w - 4; i++)
-            px[dy * w + i] = PLATE_GOLD_DIM;
-        plate_media_line(px, w, h, x0, lines_y, s_lines[1]);
+        for (i = pad_l; i < w - pad_r; i++)
+            plate_blend(px, w, h, i, divider_y, PLATE_GOLD_DIM, 255);
+        plate_text(px, w, h, pad_l, media_base, s_lines[1], PLATE_SMALL, 1, PLATE_GOLD);
     }
     return 1;
+}
+
+/* The plate's draw scale for a drawable height: the plate is rendered at
+ * final size for a ~1270 px tall picture (about 11% of the height, as the
+ * v32 plate occupied) and scaled linearly from there. */
+float perf_overlay_scale_for_height(int drawable_h)
+{
+    float s = drawable_h > 0 ? (float)drawable_h / 1270.0f : 1.0f;
+    if (s < 0.3f)
+        s = 0.3f;
+    if (s > 2.5f)
+        s = 2.5f;
+    return s;
 }
 
 /* The overlay's text as pixels, kept in s_px until the text changes. */
@@ -622,6 +675,7 @@ static void build_texture(SDL_Renderer *ren)
         if (!s_tex)
             return;
         SDL_SetTextureBlendMode(s_tex, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(s_tex, SDL_ScaleModeLinear);   /* v33: smooth letters */
         s_tex_w = s_px_w;
         s_tex_h = s_px_h;
     }
@@ -641,16 +695,23 @@ void perf_overlay_draw(SDL_Renderer *ren)
         build_texture(ren);
     if (!s_tex)
         return;
-    /* About oh/320 output pixels per font pixel (glyphs ~17 px tall at
-     * 1080p), in the renderer's own units: the window draws in the game's
-     * 640x480 logical size, scaled to the screen. */
+    /* v33: the plate is rendered at final size with anti-aliased letters;
+     * draw it scaled by the picture height (linear filtering keeps the
+     * letters smooth), with a real margin from the corner -- v32 sat 3 px
+     * from the top edge and read as clipped. Never wider than the picture. */
     SDL_GetRendererOutputSize(ren, &ow, &oh);
     SDL_RenderGetLogicalSize(ren, &lw, &lh);
-    k = lh > 0 ? (float)lh / 320.0f : (float)oh / 320.0f;
-    if (k < 1.0f)
-        k = 1.0f;
-    dst.x = k;
-    dst.y = k;
+    {
+        int ph = lh > 0 ? lh : oh, pw = lw > 0 ? lw : ow;
+        float margin = ph / 80.0f;
+        if (margin < 4.0f)
+            margin = 4.0f;
+        k = perf_overlay_scale_for_height(ph);
+        if (pw > 0 && (float)s_tex_w * k > pw - 2 * margin)
+            k = (pw - 2 * margin) / (float)s_tex_w;
+        dst.x = margin;
+        dst.y = margin;
+    }
     dst.w = (float)s_tex_w * k;
     dst.h = (float)s_tex_h * k;
     SDL_RenderCopyF(ren, s_tex, NULL, &dst);
@@ -743,8 +804,14 @@ void perf_overlay_badge_draw(SDL_Renderer *ren)
     if (k < 1.0f)
         k = 1.0f;
     y = k;
-    if (perf_overlay_enabled() && s_nlines && s_tex)
-        y += (float)s_tex_h * k + k;
+    if (perf_overlay_enabled() && s_nlines && s_tex) {
+        /* below the plate (v33: its own height scale + margin) */
+        int ph = lh > 0 ? lh : oh;
+        float margin = ph / 80.0f;
+        if (margin < 4.0f)
+            margin = 4.0f;
+        y = margin + (float)s_tex_h * perf_overlay_scale_for_height(ph) + k;
+    }
     dst.x = k;
     dst.y = y;
     dst.w = (float)s_badge_w * k;

@@ -29,6 +29,11 @@ static void flip(void) { flips++; }
 static void state(int op) { states += op; }
 static void idle(void) { idles++; }
 static void sync_point(int why) { syncs += why; }
+static int sems, reports;
+static int semaphore_release(uint32_t va, uint32_t value)
+{ sems += va == 0x1234 && value == 7; return 1; }
+static int report(uint32_t at, uint64_t stamp, uint32_t count)
+{ reports += at == 0x2000 && stamp == 42 && count == 1; return 1; }
 static int present(const Nv2aPresentSurface *now, int sync,
                    Nv2aPresentSurface *ready)
 {
@@ -47,6 +52,7 @@ int main(void)
         .name = "test-draw-no-present" };
     static const Nv2aRawBackend draw = {
         .method = method, .present = present, .sync_point = sync_point,
+        .semaphore_release = semaphore_release, .report = report,
         .idle = idle, .caps = NV2A_RAW_CAP_DRAW, .name = "test-draw" };
     Nv2aRawStats st;
     HleFfVsKey k;
@@ -94,9 +100,14 @@ int main(void)
         assert(idles == 1 && syncs == NV2A_RAW_SYNC_SEMAPHORE);
         assert(nv2a_raw_present(&now, 0, &ready) == 1 && ready.host_px);
         assert(nv2a_raw_present(&now, 1, &ready) == 1 && !ready.host_px);
+        /* v33: async semaphore/report forwarding, CAP_DRAW only. */
+        assert(nv2a_raw_semaphore_release(0x1234, 7) == 1 && sems == 1);
+        assert(nv2a_raw_report(0x2000, 42, 1) == 1 && reports == 1);
         assert(nv2a_raw_register(NULL) == 1);
         assert(!nv2a_raw_draws());
         assert(nv2a_raw_present(&now, 0, &ready) == 0);
+        assert(nv2a_raw_semaphore_release(0x1234, 7) == 0 && sems == 1);
+        assert(nv2a_raw_report(0x2000, 42, 1) == 0 && reports == 1);
     }
     /* v25 pure helpers: storage resolver (named RAM wins, then the
      * contiguous page map, then dma_resolve's VA). */

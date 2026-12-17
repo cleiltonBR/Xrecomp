@@ -206,10 +206,30 @@ retry:
             /* No capture: it could not be resumed anyway (code without resume entries, no states yet). */
             rc = XBOX_STATE_ECHAIN;
         } else {
-            rc = xbox_StateCapture(OP_TIMEOUT_MS, &blob, &n, &st);
-            if (rc == XBOX_STATE_OK && !xbox_StateResumable(blob, n, why, sizeof why))
-                rc = XBOX_STATE_ECHAIN;
-            else if (rc == XBOX_STATE_OK) {
+            /* v33: a chain that cannot be re-entered in another run
+             * (the v32 log: main thread frame 11 entered by a tail
+             * jump) may be where the thread stands only for a moment;
+             * the menu lift is held for the whole op, so let the guest
+             * run and recapture a few times before giving up. The
+             * validation itself is unchanged -- a state that still
+             * cannot be resumed is still refused, with the reason. */
+            {
+                int attempt;
+                for (attempt = 0; attempt < 4; attempt++) {
+                    if (attempt)
+                        usleep(250u * 1000u);
+                    free(blob);
+                    blob = NULL;
+                    n = 0;
+                    rc = xbox_StateCapture(OP_TIMEOUT_MS, &blob, &n, &st);
+                    if (rc != XBOX_STATE_OK)
+                        break;
+                    if (xbox_StateResumable(blob, n, why, sizeof why))
+                        break;
+                    rc = XBOX_STATE_ECHAIN;
+                }
+            }
+            if (rc == XBOX_STATE_OK) {
                 rc = xbox_StateWriteSlot(path, blob, n, NULL, 0, 0);
                 st.blob_bytes = n;
                 if (rc != XBOX_STATE_OK) {
@@ -219,7 +239,7 @@ retry:
                              (double)n / 1048576.0);
                     snprintf(st.reason, sizeof st.reason, "%s", why);
                 }
-            } else
+            } else if (rc != XBOX_STATE_ECHAIN)
                 snprintf(why, sizeof why, "%s%s%s", xbox_StateError(rc), st.reason[0] ? ": " : "", st.reason);
             free(blob);
         }

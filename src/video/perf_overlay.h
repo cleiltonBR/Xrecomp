@@ -29,6 +29,9 @@ void perf_overlay_draw(SDL_Renderer *ren);
  * draws it itself (host_window.c): NULL when there is nothing to show;
  * *serial changes whenever the pixels do. */
 const uint32_t *perf_overlay_pixels(int *w, int *h, unsigned *serial);
+/* v33: the plate's draw scale for a drawable height (rendered at final size
+ * with anti-aliased letters; draw with linear filtering, margin ~h/80). */
+float perf_overlay_scale_for_height(int drawable_h);
 /* The overlay's text, its lines joined with '\n' (tests). */
 void perf_overlay_text(char *out, size_t n);
 void perf_overlay_reset(void);   /* the renderer's textures were lost (the overlay's and the badge's) */

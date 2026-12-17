@@ -77,6 +77,7 @@ typedef struct {
      * frame shadow stack (XBA-247) is read there too; frame_base: its frame count when its routine started. */
     RecompCpu *live;
     volatile int32_t reissue;
+    volatile int32_t abandon_wait;   /* v33: load wakes this thread's kernel wait */
     volatile uint32_t frame_base;
     volatile int32_t interp;         /* xbox_InterpDepth() at the last record (XBA-303) */
     /* Re-entry in the same run (XBA-294): the routine xbox_ParkRunRoutine started (NULL: none), and a plan
@@ -194,6 +195,8 @@ static void record_write(Slot *s, int returned, uint32_t site, uint32_t ordinal,
     }
     s->returned = returned;
     s->status = returned ? g_eax : 0;
+    if (returned)
+        STORE32(&s->abandon_wait, 0);   /* v33: a wait that ended on its own must not leave the load's wake armed for the next wait */
     s->interp = xbox_InterpDepth();
     memcpy(&s->cpu, (const void *)&g_cpu, sizeof s->cpu);   /* the registers, not the frames */
     STORE32((volatile int32_t *)&s->seq, (int32_t)(s->seq + 1));
@@ -274,6 +277,7 @@ void xbox_ParkThreadStart(void)
             s->call_esp = 0;
             s->live = (RecompCpu *)&g_cpu;
             s->reissue = 0;
+            s->abandon_wait = 0;
             s->routine = NULL;
             free(XCHGPTR(&s->reenter, NULL));
             memset(&s->cpu, 0, sizeof s->cpu);
@@ -646,6 +650,40 @@ int xbox_ParkFreezeInForce(void)
 int xbox_ParkFreezeHoldsWaits(void)
 {
     return LOAD32(&s_freeze) != 0 && !LOAD32(&s_let_expire);
+}
+
+int xbox_ParkOrdinalWakeable(uint32_t ordinal)
+{
+    switch (ordinal) {
+    case 158: case 159:                 /* KeWaitFor{Single,Multiple}Object(s) */
+    case 233: case 234: case 235:       /* NtWaitFor{Single,SingleEx,MultipleEx} */
+    /* Not 230 (NtSignalAndWait: the signal already happened, re-issuing
+     * would signal again) and not 99 (KeDelayExecutionThread expires
+     * under LetWaitsExpire). Pure waits only: abandoning consumes
+     * nothing, so the re-issue on the restored objects is exact. */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+void xbox_ParkAbandonWait(int slot)
+{
+    if (slot >= 0 && slot < XBOX_PARK_MAX_THREADS)
+        STORE32(&s_slots[slot].abandon_wait, 1);
+}
+
+void xbox_ParkClearAbandonWait(int slot)
+{
+    if (slot >= 0 && slot < XBOX_PARK_MAX_THREADS)
+        STORE32(&s_slots[slot].abandon_wait, 0);
+}
+
+int xbox_ParkWaitAbandoned(void)
+{
+    if (t_slot < 0)
+        return 0;
+    return InterlockedExchange((volatile LONG *)&s_slots[t_slot].abandon_wait, 0) != 0;
 }
 
 void xbox_ParkFreezeLetWaitsExpire(void)

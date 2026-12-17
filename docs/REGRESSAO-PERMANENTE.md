@@ -259,3 +259,31 @@ nova, conferir item a item:
       amarelo na cor do FPS, cantos arredondados com borda dourada
       acompanhando a curva, ms com vírgula; strings PT-BR/EN/FR v32,
       NOTICE v32; itens v23-v31 preservados
+- [ ] v33 (desempenho + save state + placa lisa): identidade do título
+      lida da RAM guest em VA 0x10000 via xbox_GetMemoryOffset (v32 lia
+      a view contígua no mesmo offset: parse morria no magic,
+      prebuild/record mortos no aparelho) com fallback
+      xbox_path_title_id e erro/magic no log; semáforo
+      (BACK_END_WRITE_SEMAPHORE_RELEASE) e GET_REPORT assíncronos: o
+      decoder escreve a palavra/relatório ao alcançar o ponto no
+      stream, depois do fence, em vez de o executor bloquear em
+      wait_decoded a cada liberação (~11,7 ms/flip no log v32;
+      RECOMP_HAKUX_ASYNC_SEM=0 volta ao drain+escrita; marcador de
+      geração antiga descartado; contadores async_sem/async_report/
+      async_fallback no [GPUHAKUX3]); dirty() consulta o cache de
+      epoch como test_and_clear (antes hasheava a página inteira a
+      cada query); save state: waits do guest em fatias de 50 ms
+      (kernel_sync.c) e o load acorda thread em wait acordável
+      (158/159/233/234/235; 230 SignalAndWait excluído — reemitir sinalizaria de novo; 99 delay expira sozinho) até o fim da chamada, só após
+      prechecks + backup, registros restaurados do estado ou do
+      backup em falha de seção (thread em evento que só outra thread
+      guest sinaliza recusava todo load); auto-resume recaptura até
+      4x se a cadeia não for resumível naquele instante, validação
+      intacta; placa militar com letras LISAS anti-aliased
+      (plate_font.h gerado por tools/gen_plate_font.py de Liberation
+      Sans Bold OFL, tamanhos exatos), linha MÉDIA/MÍN/API medida e
+      desenhada com os mesmos advances (v32 posicionava por byte e
+      cortava HAKUX), margem do canto, escala por altura com filtro
+      linear nos dois apresentadores, formato/cores/cantos/texto todo
+      amarelo aprovados intactos; strings PT-BR/EN/FR v33, NOTICE
+      v33; itens v23-v32 preservados

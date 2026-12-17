@@ -160,6 +160,24 @@ uint64_t xbox_ParkFrozenNs(void);
 int  xbox_ParkFreezeInForce(void);
 int  xbox_ParkWaitThaw(uint32_t max_ms);
 void xbox_ParkFreezeLetWaitsExpire(void);
+/* v33: waking a guest thread out of a kernel wait for a same-run load.
+ * A worker parked in NtWaitForSingleObjectEx on an event only another
+ * guest thread signals can never return while the game is frozen, so
+ * the load's settle refused every time (device log 2026-12-17: thread
+ * 1006 in kernel call 234, four load attempts, save worked). Guest
+ * object waits run in slices (kernel_sync.c xbox_GuestTimedWait) and
+ * check this flag: xbox_ParkAbandonWait(slot) makes that thread's wait
+ * return XBOX_WAIT_LOAD_ABANDON at the next slice, so it reaches the
+ * end of its call and is held there; the load then restores its
+ * registers from the state (or re-enters its chain), so the guest
+ * never sees the fake return. The load sets it only after every
+ * precheck and the backup capture, and restores the woken threads
+ * from the backup if a section then fails. */
+#define XBOX_WAIT_LOAD_ABANDON 0xFFFFFFFEu
+int  xbox_ParkOrdinalWakeable(uint32_t ordinal);   /* waits/delay through the sliced guest wait */
+void xbox_ParkAbandonWait(int slot);
+void xbox_ParkClearAbandonWait(int slot);   /* load: disarm after the wake is confirmed */
+int  xbox_ParkWaitAbandoned(void);   /* current guest thread: 1 once, clearing the flag */
 /* 1 while timed waits may be held for the freeze in force (not let expire). */
 int  xbox_ParkFreezeHoldsWaits(void);
 

@@ -54,6 +54,17 @@ typedef struct {
      * so the fence never claims work the raw renderer has not seen.
      * NULL: no drain (observe). */
     void (*sync_point)(int why);
+    /* CAP_DRAW only, optional (v33): take over the semaphore release /
+     * visibility report write. Return 1 when queued: the raw decoder
+     * writes the word/report in guest memory when it reaches the point
+     * in the method stream (after fencing everything before it), so the
+     * executor does not block draining the decoder at every release
+     * (~11.7 ms/flip of executor wait in the v32 log). Return 0: the
+     * executor drains (sync_point) and writes itself, as before. The
+     * guarantee is identical either way: the guest never sees the fence
+     * before the raw renderer has decoded/copied everything before it. */
+    int (*semaphore_release)(uint32_t va, uint32_t value);
+    int (*report)(uint32_t at, uint64_t stamp, uint32_t count);
     /* Walker caught up with PUT (executor idle): serve pending display
      * requests. Must be cheap and non-blocking. NULL: not interested. */
     void (*idle)(void);
@@ -102,6 +113,8 @@ static inline int nv2a_raw_draws(void) { return nv2a_raw_draws_flag; }
 
 /* Fence drain + present forwarding (CAP_DRAW; no-ops / 0 otherwise). */
 void nv2a_raw_sync_point(int why);
+int nv2a_raw_semaphore_release(uint32_t va, uint32_t value);
+int nv2a_raw_report(uint32_t at, uint64_t stamp, uint32_t count);
 int nv2a_raw_present(const Nv2aPresentSurface *now, int sync,
                      Nv2aPresentSurface *ready);
 

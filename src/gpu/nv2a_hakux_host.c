@@ -393,6 +393,14 @@ static bool hle_host_mem_dirty_locked(uint32_t pa)
     pthread_mutex_unlock(&s_pages_mu);
     if (!snap.valid)
         return true;
+    /* v33: same epoch cache test_and_clear already trusts -- a page
+     * proven clean this epoch is clean, no rehash. dirty() used to
+     * hash the whole page on every query (1,719/flip in the v32 log,
+     * inside the decoder's 7.3 ms/flip of hashing). */
+    if (snap.epoch == __atomic_load_n(&s_epoch, __ATOMIC_ACQUIRE)) {
+        s_hash_cached++;
+        return false;
+    }
     storage = storage_of(page * PAGE_BYTES);
     {
         uint64_t t0 = perf_now_ns();
