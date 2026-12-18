@@ -632,4 +632,17 @@ same advances (v32 positioned words by byte index and clipped
 HAKUX), with a real corner margin and height-scaled linear drawing.
 Same origin, branch/commit and GPL-3.0-or-later licence as above.
 
+  v34 (audio): the AAudio output (src/apu/apu_aaudio.c, src/apu/apu_ring.h)
+  is transplanted and adapted from hakuX's APU output
+  (native/dev/apu/out.c, same origin/commit above): 48 kHz PCM I16 stereo
+  LOW_LATENCY, SPSC ring between the frame thread and AAudio's data
+  callback, silent real-time drain + reopen every second when a stream is
+  lost or none opens, requestPause/start with the activity. The voice-once
+  stereo mix (RECOMP_APU_MIXDOWN=hakux, the default) follows hakuX's VP
+  monitor mix (native/dev/apu/vp/vp.c: each voice once at its largest bin
+  gain, multipass sub-voices excluded from the direct mix). Same origin,
+  branch/commit and GPL-3.0-or-later licence as above; the SDL2 output and
+  the routed mix remain selectable (RECOMP_AUDIO_OUT=sdl,
+  RECOMP_APU_MIXDOWN=routed).
+
 Contributors to xboxrecomp itself are credited in CONTRIBUTORS.md.

@@ -1,7 +1,9 @@
 /**
  * SDL2 Audio Output Backend (POSIX hosts)
  *
- * The xa2_* contract of apu_xaudio2.h on macOS and Linux: the APU frame
+ * The xa2_* contract of apu_xaudio2.h on macOS and Linux (and, on
+ * Android, the RECOMP_AUDIO_OUT=sdl fallback: apu_out.c dispatches,
+ * apu_aaudio.c is the default there): the APU frame
  * thread hands over one EP period (256 stereo frames) at a time, and the
  * device queue paces it (mcpx_apu_pace_step reads xa2_queued_samples).
  * SDL's push API (SDL_QueueAudio) is the queue; its device thread pulls one
@@ -57,6 +59,9 @@ static int       g_frames_written;  /* periods handed to the queue */
 static unsigned  g_underruns;
 static uint64_t  g_samples_queued;  /* samples handed to the queue, ever */
 static int       g_dry;
+static int       g_have_freq, g_have_channels, g_have_samples;
+static unsigned  g_have_format;
+static const char *g_driver;
 static int64_t   g_underrun_logged_ms;
 
 static int env_int(const char *name, int def, int lo, int hi)
@@ -86,7 +91,7 @@ static void on_lifecycle(int paused, void *user)
         SDL_PauseAudioDevice(g_dev, paused);
 }
 
-int xa2_init(void)
+int sdlxa2_init(void)
 {
     SDL_AudioSpec want, have;
     const char *e, *driver;
@@ -154,7 +159,12 @@ int xa2_init(void)
             listening = recomp_lifecycle_listen(on_lifecycle, NULL) == 0;
     }
 
+    g_have_freq = have.freq;
+    g_have_channels = have.channels;
+    g_have_samples = have.samples;
+    g_have_format = have.format;
     driver = SDL_GetCurrentAudioDriver();
+    g_driver = driver;
     fprintf(stderr, "[SDL2] audio initialized: driver %s (%d Hz stereo 16-bit, %d x %d-sample buffers, %.1f ms queued max)%s\n",
             driver ? driver : "?", SDLA_SAMPLE_RATE, g_num_bufs, g_buf_samples,
             1000.0 * g_num_bufs * g_buf_samples / SDLA_SAMPLE_RATE,
@@ -162,7 +172,7 @@ int xa2_init(void)
     return 1;
 }
 
-void xa2_shutdown(void)
+void sdlxa2_shutdown(void)
 {
     if (g_dev) {
         SDL_PauseAudioDevice(g_dev, 1);
@@ -180,7 +190,7 @@ void xa2_shutdown(void)
     g_initialized = 0;
 }
 
-int xa2_is_active(void)
+int sdlxa2_is_active(void)
 {
     return g_initialized;
 }
@@ -188,7 +198,7 @@ int xa2_is_active(void)
 /* Hand one EP period to the queue. SDL copies the samples, so the caller's
  * buffer is free on return. Nothing is ever refused by depth: the queue is
  * unbounded and pacing by queue depth holds it at the marks. */
-int xa2_submit_samples(const int16_t *samples, int num_samples)
+int sdlxa2_submit_samples(const int16_t *samples, int num_samples)
 {
     if (!g_initialized || !g_dev || num_samples <= 0) return 0;
     if (SDL_QueueAudio(g_dev, samples,
@@ -201,12 +211,12 @@ int xa2_submit_samples(const int16_t *samples, int num_samples)
     return 1;
 }
 
-int xa2_get_buffer_size(void)
+int sdlxa2_get_buffer_size(void)
 {
     return g_buf_samples;
 }
 
-int xa2_get_buffer_count(void)
+int sdlxa2_get_buffer_count(void)
 {
     return g_num_bufs;
 }
@@ -218,7 +228,7 @@ int xa2_get_buffer_count(void)
  * pull was short and padded with silence; counted once per dry spell and
  * reported at most once a second. A drain announced by xa2_expect_drain
  * (the frame thread pausing) is not one. */
-int xa2_queued_samples(void)
+int sdlxa2_queued_samples(void)
 {
     Uint32 bytes;
 
@@ -240,12 +250,12 @@ int xa2_queued_samples(void)
     return (int)(bytes / (SDLA_CHANNELS * sizeof(int16_t)));
 }
 
-void xa2_expect_drain(void)
+void sdlxa2_expect_drain(void)
 {
     g_dry = 1;
 }
 
-void xa2_clear(void)
+void sdlxa2_clear(void)
 {
     uint64_t queued;
 
@@ -257,20 +267,32 @@ void xa2_clear(void)
     g_dry = 1;
 }
 
-unsigned xa2_underruns(void)
+unsigned sdlxa2_underruns(void)
 {
     return g_underruns;
 }
 
 /* What the device thread has pulled off the queue; it pulls one device
  * buffer per callback, so this leads the speaker by up to one buffer. */
-uint64_t xa2_samples_played(void)
+uint64_t sdlxa2_samples_played(void)
 {
     uint64_t queued;
 
     if (!g_initialized || !g_dev) return 0;
     queued = SDL_GetQueuedAudioSize(g_dev) / (SDLA_CHANNELS * sizeof(int16_t));
     return g_samples_queued > queued ? g_samples_queued - queued : 0;
+}
+
+/* Effective device facts for the [APU] health line (v34): what SDL
+ * actually opened, not what was asked for. */
+void sdlxa2_stats(const char **driver, int *freq, int *channels,
+                  int *samples, unsigned *format)
+{
+    if (driver)   *driver = g_driver;
+    if (freq)     *freq = g_have_freq;
+    if (channels) *channels = g_have_channels;
+    if (samples)  *samples = g_have_samples;
+    if (format)   *format = g_have_format;
 }
 
 #endif /* !_WIN32 */

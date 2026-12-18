@@ -279,7 +279,8 @@ public class ConsoleVideoTest {
                                  R.string.OPT_ASPECT, R.string.OPT_WIDESCREEN, R.string.OPT_480P, R.string.OPT_TEX })
             assertTrue(xbox.contains(t));
         List<RecompConfig.Option> a = RecompConfig.tabOptions(shown, RecompConfig.Section.AUDIO);
-        assertEquals(List.of(R.string.OPT_AUDIO_BUF, R.string.OPT_HRTF), titles(a));
+        assertEquals(List.of(R.string.OPT_AUDIO_BUF, R.string.OPT_AUDIO_OUT,
+                             R.string.OPT_AUDIO_MIX, R.string.OPT_HRTF), titles(a));
         assertTrue(RecompConfig.grouped(a, RecompConfig.Section.AUDIO));
         // General and Advanced: as listed, no labels.
         List<RecompConfig.Option> gen = RecompConfig.tabOptions(shown, RecompConfig.Section.GAME);

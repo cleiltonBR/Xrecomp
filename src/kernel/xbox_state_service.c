@@ -134,11 +134,11 @@ static int resume_available(int attached, char *why, size_t why_n);
  * log names why a load was refused (another build, an earlier run, a freeze timeout, a section) instead of
  * the menu's generic message. mb < 0: unknown (no file). */
 static void log_op(const char *op, int slot, const char *mode, double mb, int rc, const char *reason,
-                   double freeze_ms, double settle_ms, int threads)
+                   double freeze_ms, double settle_ms, int threads, int attempts)
 {
-    fprintf(stderr, "  [STATE] %s slot=%d mode=%s size=%.1f MB result=%d (%s) threads=%d freeze=%.0f ms"
-                    " settle=%.0f ms reason=%s\n",
-            op, slot, mode, mb, rc, xbox_StateError(rc), threads, freeze_ms, settle_ms,
+    fprintf(stderr, "  [STATE] %s slot=%d mode=%s size=%.1f MB result=%d (%s) threads=%d attempts=%d"
+                    " freeze=%.0f ms settle=%.0f ms reason=%s\n",
+            op, slot, mode, mb, rc, xbox_StateError(rc), threads, attempts, freeze_ms, settle_ms,
             reason && reason[0] ? reason : "-");
     fflush(stderr);
 }
@@ -164,15 +164,35 @@ static int busy_retry(int rc, const char *reason, uint64_t t0)
      * point is ECHAIN (-8), not EBUSY; retry it too. Any other -8
      * (earlier run, thread created/ended) has no such reason and
      * is returned as it is. */
+    /* v34: also DISPATCH_LEVEL (the v33 log: slot 1 and the auto-resume
+     * refused on the first attempt, result=-21, the main thread parked
+     * in the NV2A kick wait with IRQL raised). Refusing that instant is
+     * correct -- IRQL and the dispatch gate are not in the state -- but
+     * where the thread stands a moment later may be capturable, and the
+     * menu lift is held for the whole op, so the guest advances between
+     * attempts. Same bound as the other transient refusals. */
     if (!reason ||
         !((rc == XBOX_STATE_EBUSY && strstr(reason, "already running")) ||
           ((rc == XBOX_STATE_EBUSY || rc == XBOX_STATE_ECHAIN) &&
-           strstr(reason, "interpreter runs"))))
+           (strstr(reason, "interpreter runs") ||
+            strstr(reason, "DISPATCH_LEVEL")))))
         return 0;
     if (now_ms() - t0 >= OP_BUSY_WAIT_MS)
         return 0;
     usleep(50u * 1000u);
     return 1;
+}
+
+/* A capture refusal that only says where a thread stood at that instant
+ * (DISPATCH_LEVEL, interpreted code, a capture already running): the
+ * auto-resume loop spends one of its attempts on it and recaptures,
+ * instead of giving up on the first try (v34). */
+static int capture_transient(int rc, const char *reason)
+{
+    return (rc == XBOX_STATE_EBUSY || rc == XBOX_STATE_ECHAIN) && reason &&
+           (strstr(reason, "DISPATCH_LEVEL") ||
+            strstr(reason, "interpreter runs") ||
+            strstr(reason, "already running"));
 }
 
 static int op_save(int slot, void *user)
@@ -181,6 +201,7 @@ static int op_save(int slot, void *user)
     XboxStateStats st;
     unsigned held;
     int rc;
+    int attempts = 0;
     uint64_t t0 = now_ms();
     (void)user;
 
@@ -194,6 +215,7 @@ static int op_save(int slot, void *user)
      * and the next freeze lands at a lifted park point. */
     held = unhold();
 retry:
+    attempts++;
     memset(&st, 0, sizeof st);
     if (slot == RECOMP_STATE_AUTO) {
         /* The automatic slot is loaded at the next start, in a fresh process (XBA-250): only a state that can be
@@ -216,14 +238,23 @@ retry:
             {
                 int attempt;
                 for (attempt = 0; attempt < 4; attempt++) {
+                    attempts = attempt + 1;   /* the [STATE] attempts= */
                     if (attempt)
                         usleep(250u * 1000u);
                     free(blob);
                     blob = NULL;
                     n = 0;
                     rc = xbox_StateCapture(OP_TIMEOUT_MS, &blob, &n, &st);
-                    if (rc != XBOX_STATE_OK)
+                    if (rc != XBOX_STATE_OK) {
+                        /* v34: a transient refusal (DISPATCH_LEVEL in
+                         * the kick wait, v33 log) consumes this attempt;
+                         * the guest runs during the 250 ms wait and the
+                         * next capture may land at a capturable point.
+                         * The last attempt's reason is the one kept. */
+                        if (capture_transient(rc, st.reason))
+                            continue;
                         break;
+                    }
                     if (xbox_StateResumable(blob, n, why, sizeof why))
                         break;
                     rc = XBOX_STATE_ECHAIN;
@@ -256,7 +287,7 @@ retry:
     rehold(held);
     log_op("save", slot, slot == RECOMP_STATE_AUTO ? "auto-resume" : "slot",
            rc == XBOX_STATE_OK ? st.blob_bytes / 1048576.0 : slot_mb(path), rc, st.reason,
-           st.freeze_ms, st.settle_ms, st.threads);
+           st.freeze_ms, st.settle_ms, st.threads, attempts);
     return to_recomp(rc);
 }
 
@@ -266,6 +297,7 @@ static int op_load(int slot, void *user)
     XboxStateLoadStats st;
     unsigned held;
     int rc, guest_threads;
+    int attempts = 0;
     const char *mode;
     uint64_t t0 = now_ms();
     (void)user;
@@ -274,6 +306,7 @@ static int op_load(int slot, void *user)
         return RECOMP_STATE_ESLOT;
     held = unhold();            /* v32: across retries, as in op_save */
 retry:
+    attempts++;
     memset(&st, 0, sizeof st);
     {
         /* Before the game started (no guest thread yet, nothing resumed): a fresh process, the state's threads
@@ -301,7 +334,7 @@ retry:
         pthread_mutex_unlock(&s_mu);
     }
     log_op("load", slot, mode, slot_mb(path), rc, st.reason, st.freeze_ms, st.settle_ms,
-           st.threads ? st.threads : guest_threads);
+           st.threads ? st.threads : guest_threads, attempts);
     return to_recomp(rc);
 }
 

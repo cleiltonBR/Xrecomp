@@ -14,6 +14,8 @@ add_library(xbox_apu STATIC
     apu_mmio_hook.c
     apu_xaudio2.c
     apu_sdl2.c
+    apu_aaudio.c
+    apu_out.c
     apu_wav.c
     apu_volume.c
     apu_savestate.c
@@ -53,4 +55,8 @@ else()
         find_package(SDL2 REQUIRED)
     endif()
     target_link_libraries(xbox_apu PRIVATE platform SDL2::SDL2 m)
+    if(ANDROID)
+        # apu_aaudio.c: the AAudio output (minSdk 30, so no dlopen dance)
+        target_link_libraries(xbox_apu PRIVATE aaudio)
+    endif()
 endif()

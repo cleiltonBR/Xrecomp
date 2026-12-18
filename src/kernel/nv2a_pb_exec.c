@@ -8749,21 +8749,34 @@ void nv2a_pb_exec_report(void)
                 extern void mcpx_apu_aud_snapshot(
                     int *, int *, int *, unsigned *,
                     unsigned long long *, unsigned long long *,
-                    unsigned long long *, unsigned long long *)
+                    unsigned long long *, unsigned long long *,
+                    const char **, const char **, int *,
+                    unsigned long long *, unsigned long long *,
+                    float *, unsigned long long *)
                     __attribute__((weak));
                 if (mcpx_apu_aud_snapshot) {
-                    int buf = 0, cnt = 0, q_min = -1;
+                    int buf = 0, cnt = 0, q_min = -1, hrtf_on = 0;
                     unsigned underruns = 0;
                     unsigned long long gap_us = 0, dropped = 0;
                     unsigned long long clip = 0, fadeins = 0;
+                    unsigned long long clip_mix = 0, clip_sw = 0, short_cb = 0;
+                    const char *out_id = "?", *mix_name = "?";
+                    float peak_pre = 0.0f;
                     mcpx_apu_aud_snapshot(&buf, &cnt, &q_min, &underruns,
                                           &gap_us, &dropped, &clip,
-                                          &fadeins);
-                    fprintf(stderr, "[AUD] buf=%dx%d q_min=%d underruns=%u"
+                                          &fadeins, &out_id, &mix_name,
+                                          &hrtf_on, &clip_mix, &clip_sw,
+                                          &peak_pre, &short_cb);
+                    fprintf(stderr, "[AUD] out=%s mix=%s hrtf=%s buf=%dx%d"
+                                    " q_min=%d underruns=%u"
                                     " gap_max_ms=%.1f dropped=%llu"
-                                    " clip=%llu fadeins=%llu%c",
+                                    " clip=%llu clip_mix=%llu clip_sw=%llu"
+                                    " peak_pre=%.3f short_cb=%llu"
+                                    " fadeins=%llu%c",
+                            out_id, mix_name, hrtf_on ? "on" : "off",
                             buf, cnt, q_min, underruns, gap_us / 1000.0,
-                            dropped, clip, fadeins, 10);
+                            dropped, clip, clip_mix, clip_sw, peak_pre,
+                            short_cb, fadeins, 10);
                 }
             }
             /* Diag v15: cutscene-stall snapshot ([CUT] threads/IO/pad). */

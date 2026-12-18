@@ -444,13 +444,37 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
     apu_dsp_watch_frame((const float (*)[32])mixbins, dsp_aperture());
 
     if (d->monitor.point != MCPX_APU_DEBUG_MON_VP) {
-        apu_mix_frame(apu_mix_mode(), (const float (*)[APU_MIX_SAMPLES])mixbins,
-                      reverb_for_frame(), out);
+        int mode = apu_mix_mode();
         unsigned clipped = 0;
+        float peak_pre = 0.0f;
+        float bin_peak[NUM_MIXBINS];
+        if (mode == APU_MIXDOWN_HAKUX) {
+            /* v34: the VP already mixed each voice once into sample_buf
+             * at its largest bin gain (apu_vp.c, hakuX's default output).
+             * The bins are not summed again -- that summing was the
+             * routed downmix's saturation. The native I3DL2 reverb runs
+             * only in routed mode (it is fed from the send bin). */
+            memcpy(out, d->vp.sample_buf, sizeof(out));
+        } else {
+            apu_mix_frame(mode, (const float (*)[APU_MIX_SAMPLES])mixbins,
+                          reverb_for_frame(), out);
+        }
+        for (int b = 0; b < NUM_MIXBINS; b++) {
+            float p = 0.0f;
+            for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
+                float a = mixbins[b][i] < 0 ? -mixbins[b][i] : mixbins[b][i];
+                if (a > p) p = a;
+            }
+            bin_peak[b] = p;
+        }
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
             float left = out[i][0], right = out[i][1];
-            /* Clamp to [-1, 1] range (saturations counted, v17; the
-             * hard clamp itself is unchanged -- no soft-clip) */
+            float al = left < 0 ? -left : left;
+            float ar = right < 0 ? -right : right;
+            if (al > peak_pre) peak_pre = al;
+            if (ar > peak_pre) peak_pre = ar;
+            /* Clamp to [-1, 1] range (saturations counted by site, v34;
+             * the hard clamp itself is unchanged -- no soft-clip) */
             if (left > 1.0f)   { left = 1.0f;   clipped++; }
             if (left < -1.0f)  { left = -1.0f;  clipped++; }
             if (right > 1.0f)  { right = 1.0f;  clipped++; }
@@ -462,7 +486,8 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
             d->monitor.frame_buf[off + i][1] = (int16_t)(right * 32767.0f);
         }
         if (clipped)
-            mcpx_apu_clip_add(clipped);
+            mcpx_apu_clip_add(APU_CLIP_MIX, clipped);
+        mcpx_apu_peak_note(peak_pre, bin_peak);
     }
 
     g_dbg.gp.cycles = 0;

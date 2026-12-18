@@ -149,8 +149,13 @@ public class ShellActivity extends SDLActivity {
              * notifier/IRQ ever reached the guest DSOUND ISR that clears
              * PLAYING. RECOMP_APU_LOOP_NOTIFY posts that notifier at every
              * completed loop wrap. */
-            if (Os.getenv("RECOMP_APU_TRACE") == null)
-                Os.setenv("RECOMP_APU_TRACE", "1", true);
+            /* v34: RECOMP_APU_TRACE is no longer forced. It turned on the
+             * per-voice position/VSTAT lines (~40 voices every 60 VP
+             * frames; 89k lines in the v33 session, init pushed out of
+             * the shared log, fprintf jitter on the frame thread). The
+             * aggregates are always on ([APU] health/health2, [AUD]);
+             * RECOMP_APU_VOICE_TRACE=1 brings the per-voice lines back
+             * when a diagnosis needs them. */
             if (Os.getenv("RECOMP_APU_LOOP_NOTIFY") == null)
                 Os.setenv("RECOMP_APU_LOOP_NOTIFY", "1", true);
             /* v22 GPU state capture: the flag file Settings > Advanced creates and

@@ -34,6 +34,7 @@
 #include "apu_xaudio2.h"
 #include "apu_wav.h"
 #include "apu_volume.h"
+#include "apu_mix.h"   /* mixdown mode name for [AUD] (v34) */
 #include "fpconv.h"
 #include "../kernel/xbox_memory_layout.h"   /* XBOX_WORKER_STACK_TOP */
 #include "../kernel/recomp_status.h"       /* RECOMP_STATUS: audio for the compat runner */
@@ -607,13 +608,17 @@ void mcpx_apu_monitor_init(MCPXAPUState *d, Error **errp)
         d->monitor.queued_bytes_low  = low * SAMPLE_BYTES;
         d->monitor.queued_bytes_high = high * SAMPLE_BYTES;
         fprintf(stderr, "[APU] Using %s audio backend (pacing: %d..%d samples queued)\n",
-                XA2_BACKEND_NAME, low, high);
+                xa2_backend_name(), low, high);
+        fprintf(stderr, "[AUD] out=%s mix=%s hrtf=%s buf=%dx%d low=%d high=%d\n",
+                xa2_out_id(), apu_mix_mode_name(apu_mix_mode()),
+                mcpx_apu_hrtf_effective() ? "on" : "off",
+                xa2_get_buffer_size(), xa2_get_buffer_count(), low, high);
         if (high < 2 * MIXER_FRAME_SAMPLES)
             fprintf(stderr, "[APU] device buffers hold under two EP periods;"
                             " expect underruns\n");
         return;
     }
-    fprintf(stderr, "[APU] %s unavailable, falling back to waveOut\n", XA2_BACKEND_NAME);
+    fprintf(stderr, "[APU] %s unavailable, falling back to waveOut\n", xa2_backend_name());
 
     WAVEFORMATEX wfx = { 0 };
     wfx.wFormatTag      = WAVE_FORMAT_PCM;
@@ -898,14 +903,85 @@ static void hs_submit(int n, int ok, int q)
  * post-silence ramps applied in mcpx_apu_monitor_frame.
  * ============================================================ */
 static volatile unsigned long long g_aud_clip;
+static volatile unsigned long long g_aud_clip_mix;  /* dsp stage clamp */
+static volatile unsigned long long g_aud_clip_sw;   /* sw mixer / tone add */
 static volatile unsigned long long g_aud_fadeins;
 static volatile unsigned long long g_aud_dropped_total;
 static volatile unsigned long long g_aud_gap_max_us;
 static volatile int                g_aud_q_min = -1;
+static volatile float              g_aud_peak_pre;  /* lifetime pre-clamp peak */
 
-void mcpx_apu_clip_add(unsigned n)
+void mcpx_apu_clip_add(int site, unsigned n)
 {
     g_aud_clip += n;
+    if (site == APU_CLIP_SW)
+        g_aud_clip_sw += n;
+    else
+        g_aud_clip_mix += n;
+}
+
+/* Health-window aggregates (v34), frame thread only: pre-clamp peak and
+ * per-bin peaks from the dsp stage, output RMS and sample-to-sample
+ * jumps from the monitor period. A jump over half full scale between
+ * neighbours (jumps, of which jumps_bnd at a period boundary) is what a
+ * discontinuity click looks like in the samples themselves, separate
+ * from clamp saturation (clip_*) and device starvation (underruns /
+ * short_cb). Reset when a health line prints. */
+static float  g_win_peak_pre;
+static float  g_win_bin_peak[32];
+static double g_win_rms_sq;
+static unsigned long long g_win_rms_n;
+static float  g_win_jump_max;
+static unsigned g_win_jumps, g_win_jumps_bnd;
+
+void mcpx_apu_peak_note(float peak_pre, const float bin_peak[32])
+{
+    if (peak_pre > g_win_peak_pre)
+        g_win_peak_pre = peak_pre;
+    if (peak_pre > g_aud_peak_pre)
+        g_aud_peak_pre = peak_pre;
+    for (int b = 0; b < 32; b++)
+        if (bin_peak[b] > g_win_bin_peak[b])
+            g_win_bin_peak[b] = bin_peak[b];
+}
+
+static void aud_window_reset(void)
+{
+    g_win_peak_pre = 0.0f;
+    memset(g_win_bin_peak, 0, sizeof(g_win_bin_peak));
+    g_win_rms_sq = 0.0;
+    g_win_rms_n = 0;
+    g_win_jump_max = 0.0f;
+    g_win_jumps = g_win_jumps_bnd = 0;
+}
+
+/* One output period as handed to the device (before the player's
+ * volume): RMS and neighbour jumps, boundary included. */
+static void aud_period_note(const int16_t period[][2], int n)
+{
+    static int16_t prev[2];
+    static int have_prev;
+    for (int i = 0; i < n; i++) {
+        for (int c = 0; c < 2; c++) {
+            int32_t x = period[i][c];
+            g_win_rms_sq += (double)x * x;
+            if (have_prev || i > 0) {
+                int32_t d = x - (i > 0 ? period[i - 1][c] : prev[c]);
+                float ad = (d < 0 ? -d : d) / 32768.0f;
+                if (ad > g_win_jump_max)
+                    g_win_jump_max = ad;
+                if (ad > 0.5f) {
+                    g_win_jumps++;
+                    if (i == 0)
+                        g_win_jumps_bnd++;
+                }
+            }
+        }
+        g_win_rms_n += 2;
+    }
+    prev[0] = period[n - 1][0];
+    prev[1] = period[n - 1][1];
+    have_prev = 1;
 }
 
 void mcpx_apu_aud_snapshot(int *buf_samples, int *buf_count, int *q_min,
@@ -913,7 +989,13 @@ void mcpx_apu_aud_snapshot(int *buf_samples, int *buf_count, int *q_min,
                            unsigned long long *gap_max_us,
                            unsigned long long *dropped,
                            unsigned long long *clip,
-                           unsigned long long *fadeins)
+                           unsigned long long *fadeins,
+                           const char **out_id, const char **mix_name,
+                           int *hrtf_on,
+                           unsigned long long *clip_mix,
+                           unsigned long long *clip_sw,
+                           float *peak_pre,
+                           unsigned long long *short_cb)
 {
     if (buf_samples) *buf_samples = xa2_get_buffer_size();
     if (buf_count)   *buf_count   = xa2_get_buffer_count();
@@ -923,6 +1005,17 @@ void mcpx_apu_aud_snapshot(int *buf_samples, int *buf_count, int *q_min,
     if (dropped)     *dropped     = g_aud_dropped_total;
     if (clip)        *clip        = g_aud_clip;
     if (fadeins)     *fadeins     = g_aud_fadeins;
+    if (out_id)      *out_id      = xa2_out_id();
+    if (mix_name)    *mix_name    = apu_mix_mode_name(apu_mix_mode());
+    if (hrtf_on)     *hrtf_on     = mcpx_apu_hrtf_effective();
+    if (clip_mix)    *clip_mix    = g_aud_clip_mix;
+    if (clip_sw)     *clip_sw     = g_aud_clip_sw;
+    if (peak_pre)    *peak_pre    = g_aud_peak_pre;
+    if (short_cb) {
+        Xa2OutStats st;
+        xa2_out_stats(&st);
+        *short_cb = st.short_callbacks;
+    }
 }
 
 /* RECOMP_AUDIO_ANTICLICK: on by default; a leading '0' turns it off
@@ -991,6 +1084,7 @@ static struct {
     int64_t  window_us;         /* window start; 0: at the next period */
     int64_t  last_line_us;
     unsigned underruns0;        /* xa2_underruns() at the window start */
+    unsigned long long clip_mix0, clip_sw0, short_cb0;  /* v34, ditto */
     int      q_min;             /* -1: no submit in the window */
     int64_t  last_submit_us;    /* 0: next submit starts the gap count */
     int64_t  gap_max_us;
@@ -1028,8 +1122,14 @@ static void ah_rebase(void)
 
 static void ah_window(int64_t now)
 {
+    Xa2OutStats st;
+    xa2_out_stats(&st);
     g_ah.window_us = now;
     g_ah.underruns0 = xa2_underruns();
+    g_ah.clip_mix0 = g_aud_clip_mix;
+    g_ah.clip_sw0 = g_aud_clip_sw;
+    g_ah.short_cb0 = st.short_callbacks;
+    aud_window_reset();
     g_ah.q_min = -1;
     g_ah.gap_max_us = 0;
     g_ah.trap_max_us = 0;
@@ -1048,8 +1148,15 @@ static void ah_report(int64_t now, int quiet_due)
     bool bad;
 
     mcpx_apu_vp_dry_take(&dry, &dry_spells, &dry_max);
-    bad = du || dry || g_ah.dropped || g_ah.trap_max_us > AH_LONG_US
-       || g_ah.gap_max_us > AH_LONG_US;
+    {
+        Xa2OutStats st;
+        xa2_out_stats(&st);
+        bad = du || dry || g_ah.dropped || g_ah.trap_max_us > AH_LONG_US
+           || g_ah.gap_max_us > AH_LONG_US
+           || g_aud_clip_mix > g_ah.clip_mix0
+           || g_aud_clip_sw > g_ah.clip_sw0
+           || st.short_callbacks > g_ah.short_cb0;
+    }
     if (!bad && !quiet_due) {
         /* A clean window runs on toward the quiet line; dry stayed 0. */
         return;
@@ -1062,6 +1169,58 @@ static void ah_report(int64_t now, int quiet_due)
             dry * (double)NUM_SAMPLES_PER_FRAME / 48.0, dry_spells,
             dry_max * (double)NUM_SAMPLES_PER_FRAME / 48.0, g_ah.dropped,
             g_aud_clip, g_aud_fadeins);
+    /* v34 second line: the discriminating figures. clip by site and
+     * peak_pre say whether the mix still saturates; jumps/jump_max
+     * whether the samples themselves step; short_cb (AAudio) whether
+     * the device padded silence the queue poll never saw; voices/hrtf
+     * what the VP actually ran; util the frame thread's load. */
+    {
+        Xa2OutStats st;
+        double voices, voices3d, hrtf_voices;
+        int hrtf_on;
+        xa2_out_stats(&st);
+        mcpx_apu_vp_voice_take(&voices, &voices3d, &hrtf_voices, &hrtf_on);
+        fprintf(stderr, "[APU] health2 out=%s mix=%s hrtf=%s voices=%.1f"
+                " voices3d=%.1f hrtf_voices=%.1f util=%.2f"
+                " clip_mix=%llu clip_sw=%llu peak_pre=%.3f rms=%.3f"
+                " jump_max=%.3f jumps=%u jumps_bnd=%u",
+                st.id, apu_mix_mode_name(apu_mix_mode()),
+                hrtf_on ? "on" : "off", voices, voices3d, hrtf_voices,
+                g_dbg.utilization,
+                g_aud_clip_mix - g_ah.clip_mix0,
+                g_aud_clip_sw - g_ah.clip_sw0,
+                g_win_peak_pre,
+                g_win_rms_n ? sqrt(g_win_rms_sq / (double)g_win_rms_n) / 32768.0 : 0.0,
+                g_win_jump_max, g_win_jumps, g_win_jumps_bnd);
+        if (!strcmp(st.id, "aaudio"))
+            fprintf(stderr, " cb=%llu short_cb=%llu reopens=%llu"
+                    " ring_dropped=%llu stream=%s rate=%d burst=%d sbuf=%d\n",
+                    (unsigned long long)st.callbacks,
+                    (unsigned long long)(st.short_callbacks - g_ah.short_cb0),
+                    (unsigned long long)st.reopens,
+                    (unsigned long long)st.dropped,
+                    st.stream_open ? "open" : "draining",
+                    st.rate, st.burst, st.stream_buf);
+        else
+            fprintf(stderr, " driver=%s rate=%d ch=%d sbuf=%d fmt=0x%x\n",
+                    st.driver ? st.driver : "?", st.rate, st.channels,
+                    st.stream_buf, st.format);
+        /* Per-bin peaks over the window, only bins that carried signal:
+         * which bins the title routed to and how hot each ran. */
+        {
+            int any = 0;
+            for (int b = 0; b < 32; b++)
+                if (g_win_bin_peak[b] > 0.01f)
+                    any = 1;
+            if (any) {
+                fprintf(stderr, "[APU] bin_peak");
+                for (int b = 0; b < 32; b++)
+                    if (g_win_bin_peak[b] > 0.01f)
+                        fprintf(stderr, " %d=%.2f", b, g_win_bin_peak[b]);
+                fprintf(stderr, "\n");
+            }
+        }
+    }
     g_ah.last_line_us = now;
     ah_window(now);
 }
@@ -1121,7 +1280,7 @@ static void mix_into(int16_t dst[][2], const int16_t src[][2], int n)
         }
     }
     if (clipped)
-        mcpx_apu_clip_add(clipped);
+        mcpx_apu_clip_add(APU_CLIP_SW, clipped);
 }
 
 /* Hand one EP period (MIXER_FRAME_SAMPLES samples) to the waveOut arm. The
@@ -1209,6 +1368,8 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
     if (!(xa2_is_active() && d->pace_stalled))
         apu_wav_write((const int16_t *)period, MIXER_FRAME_SAMPLES);
     recomp_status_audio((const int16_t *)period, MIXER_FRAME_SAMPLES);
+
+    aud_period_note((const int16_t (*)[2])period, MIXER_FRAME_SAMPLES);
 
     /* The player's volume (apu_volume.h), after the capture: it keeps the raw mix. */
     xbox_ApuApplyOutputVolume((int16_t *)period, MIXER_FRAME_SAMPLES * 2);
@@ -2274,7 +2435,7 @@ static void mixer_render(int16_t frame_buf[][2], int num_samples)
             if (mixed_r > 32767)  { mixed_r = 32767;  clipped++; }
             if (mixed_r < -32768) { mixed_r = -32768; clipped++; }
             if (clipped)
-                mcpx_apu_clip_add(clipped);
+                mcpx_apu_clip_add(APU_CLIP_SW, clipped);
             frame_buf[i][0] = (int16_t)mixed_l;
             frame_buf[i][1] = (int16_t)mixed_r;
 

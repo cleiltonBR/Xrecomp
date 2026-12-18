@@ -25,3 +25,12 @@ Two tests, and both matter. `apu_mixdown_all` puts a signal only in bins 6..10
 and requires it to reach the frame buffer. `apu_mixdown_two_bins` requires the
 same signal to be *lost* with the switch off — without that arm, a mixdown
 that ignored its own switch would pass.
+
+Since v34 the default is `hakux`: each voice mixed once at its largest
+bin gain (hakuX's VP monitor mix), because the routed downmix summed the
+same source from front+centre+back+send and saturated on peaks (v33
+log: clip=487, no underruns). The third arm proves bins are no longer
+summed, the voice-once mix is the output, a send-only voice stays
+audible and multipass sub-voices are excluded from the direct mix.
+`RECOMP_APU_MIXDOWN=routed` keeps the XBA-122 downmix (and the native
+reverb, which only runs there).

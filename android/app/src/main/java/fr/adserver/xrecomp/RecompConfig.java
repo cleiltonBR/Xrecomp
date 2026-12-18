@@ -219,6 +219,16 @@ final class RecompConfig {
                    keys("RECOMP_TEX_BILINEAR", "RECOMP_TEX_ANISO"),
                    new Choice(R.string.VAL_TEX_SHARP, null, null), new Choice(R.string.VAL_TEX_SMOOTH, "1", null),
                    new Choice(R.string.VAL_TEX_ANISO8, null, "8"), new Choice(R.string.VAL_TEX_ANISO16, null, "16")),
+        // v34: the AAudio output transplanted from hakuX is the default; SDL is the
+        // explicit fallback (the v33 output). Same for the voice-once mix.
+        new Option(Section.AUDIO, R.string.OPT_AUDIO_OUT, R.string.OPT_AUDIO_OUT_DETAIL,
+                   keys("RECOMP_AUDIO_OUT"),
+                   new Choice(R.string.VAL_AUDIO_OUT_AAUDIO, (String)null),
+                   new Choice(R.string.VAL_AUDIO_OUT_SDL, "sdl")),
+        new Option(Section.AUDIO, R.string.OPT_AUDIO_MIX, R.string.OPT_AUDIO_MIX_DETAIL,
+                   keys("RECOMP_APU_MIXDOWN"),
+                   new Choice(R.string.VAL_AUDIO_MIX_HAKUX, (String)null),
+                   new Choice(R.string.VAL_AUDIO_MIX_ROUTED, "routed")),
         new Option(Section.AUDIO, R.string.OPT_HRTF, R.string.OPT_HRTF_DETAIL,
                    keys("RECOMP_APU_HRTF"),
                    new Choice(R.string.VAL_ON, (String)null), new Choice(R.string.VAL_OFF, "0")),

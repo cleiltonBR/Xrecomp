@@ -45,15 +45,41 @@ int apu_mix_mode(void)
             s_mode = APU_MIXDOWN_SUM;
         else if (m && !strcmp(m, "routed"))
             s_mode = APU_MIXDOWN_ROUTED;
+        else if (m && !strcmp(m, "hakux"))
+            s_mode = APU_MIXDOWN_HAKUX;
         else if (all && *all && atoi(all) == 0)
             s_mode = APU_MIXDOWN_TWO;   /* the switch that predates this one */
         else
-            s_mode = APU_MIXDOWN_ROUTED;
-        if (m && *m && strcmp(m, "two") && strcmp(m, "sum") && strcmp(m, "routed"))
-            fprintf(stderr, "[APU-MIX] RECOMP_APU_MIXDOWN=%s unknown (two|sum|routed):"
-                            " routed\n", m);
+            s_mode = APU_MIXDOWN_HAKUX;
+        if (m && *m && strcmp(m, "two") && strcmp(m, "sum") &&
+            strcmp(m, "routed") && strcmp(m, "hakux"))
+            fprintf(stderr, "[APU-MIX] RECOMP_APU_MIXDOWN=%s unknown"
+                            " (hakux|routed|sum|two): hakux\n", m);
     }
     return s_mode;
+}
+
+const char *apu_mix_mode_name(int mode)
+{
+    switch (mode) {
+    case APU_MIXDOWN_TWO:    return "two";
+    case APU_MIXDOWN_SUM:    return "sum";
+    case APU_MIXDOWN_ROUTED: return "routed";
+    default:                 return "hakux";
+    }
+}
+
+float apu_mix_max_gain(const float bin_gains[8], const int bins[8], int mp_bin)
+{
+    float g = 0.0f;
+    int b;
+    for (b = 0; b < 8; b++) {
+        if (bins[b] == mp_bin)
+            continue;
+        if (bin_gains[b] > g)
+            g = bin_gains[b];
+    }
+    return g;
 }
 
 /* The routed mode's coefficients.

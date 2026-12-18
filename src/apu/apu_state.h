@@ -625,10 +625,22 @@ int64_t apu_starve_step(ApuStarve *s, int64_t now_us, uint64_t played,
  * voices, the spells of them, and the longest spell; read and cleared. */
 void apu_health_flush(void);
 void mcpx_apu_vp_dry_take(unsigned *frames, unsigned *spells, unsigned *max_frames);
-/* v17 anti-crackling: count hard-clamp saturations (downmix in apu_dsp.c,
- * mix_into / software mixer in apu_core.c). Counting only, no timbre
- * change; read back in the [AUD] heartbeat line. */
-void mcpx_apu_clip_add(unsigned n);
+/* v17 anti-crackling: count hard-clamp saturations, by site since v34
+ * (the v33 log's clip=487 could not say which clamp): APU_CLIP_MIX is
+ * the VP mix output clamp in apu_dsp.c (routed downmix or the hakux
+ * voice-once mix), APU_CLIP_SW the software-mixer/test-tone add in
+ * apu_core.c. Counting only, no timbre change; read back in the [AUD]
+ * heartbeat and [APU] health lines. */
+enum { APU_CLIP_MIX = 0, APU_CLIP_SW = 1 };
+void mcpx_apu_clip_add(int site, unsigned n);
+
+/* v34 discriminating instrumentation (apu_core.c): the dsp stage notes
+ * each frame's pre-clamp peak and per-bin peaks; the health window
+ * prints their maxima. VP voice/HRTF averages likewise. */
+void mcpx_apu_peak_note(float peak_pre, const float bin_peak[32]);
+void mcpx_apu_vp_voice_take(double *voices_avg, double *voices3d_avg,
+                            double *hrtf_avg, int *hrtf_on);
+int mcpx_apu_hrtf_effective(void);
 
 /* Save states (XBA-248, apu_savestate.c): the software mixer's play
  * positions, and the host side started afresh after a load (the monitor

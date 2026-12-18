@@ -46,7 +46,13 @@ void mcpx_apu_aud_snapshot(int *buf_samples, int *buf_count, int *q_min,
                            unsigned long long *gap_max_us,
                            unsigned long long *dropped,
                            unsigned long long *clip,
-                           unsigned long long *fadeins);
+                           unsigned long long *fadeins,
+                           const char **out_id, const char **mix_name,
+                           int *hrtf_on,
+                           unsigned long long *clip_mix,
+                           unsigned long long *clip_sw,
+                           float *peak_pre,
+                           unsigned long long *short_cb);
 /* Diag v8: wraps suppressed by coalescing + [SND] consumption sample. */
 unsigned long long mcpx_apu_loop_coalesced_count(void);
 void mcpx_apu_snd_state_log(void);

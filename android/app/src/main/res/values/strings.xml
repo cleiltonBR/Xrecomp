@@ -200,6 +200,14 @@
     <string name="VAL_BUF_NORMAL">Normal</string>
     <string name="VAL_BUF_LONG">Long</string>
     <string name="VAL_BUF_LONGEST">Very long</string>
+    <string name="OPT_AUDIO_OUT">Audio output</string>
+    <string name="OPT_AUDIO_OUT_DETAIL">AAudio (HakuX): the low-latency output from the HakuX emulator, with automatic reopening when the sound route changes (headphones, Bluetooth). SDL: the previous output, kept as a fallback if AAudio crackles or misbehaves on this device. (RECOMP_AUDIO_OUT)</string>
+    <string name="VAL_AUDIO_OUT_AAUDIO">AAudio (HakuX)</string>
+    <string name="VAL_AUDIO_OUT_SDL">SDL</string>
+    <string name="OPT_AUDIO_MIX">Audio mix</string>
+    <string name="OPT_AUDIO_MIX_DETAIL">HakuX (voice once): each voice is mixed once, at its loudest routing, like HakuX — peaks no longer saturate. Summed bins: the previous mix, which added every routing of a voice together and could crackle on shots and explosions; the native reverb only runs in this mode. (RECOMP_APU_MIXDOWN)</string>
+    <string name="VAL_AUDIO_MIX_HAKUX">HakuX (voice once)</string>
+    <string name="VAL_AUDIO_MIX_ROUTED">Summed bins</string>
     <string name="OPT_RASTER">Drawing threads</string>
     <string name="OPT_RASTER_DETAIL">Threads of the software renderer that share large triangles and vertex shading. Auto uses every core the game runs on but one (the fast cores when "Fast cores" is on). More can be faster on a big SoC; fewer can help when the game itself is short of cores. (RECOMP_RASTER_THREADS)</string>
     <string name="OPT_BIG_CORES">Fast cores</string>

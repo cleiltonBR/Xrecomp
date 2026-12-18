@@ -7,11 +7,63 @@
 #include <stdint.h>
 
 /* The device backend behind these functions: XAudio2 on Windows
- * (apu_xaudio2.c), SDL2 on POSIX hosts (apu_sdl2.c). Same contract. */
-#if defined(_WIN32)
-#define XA2_BACKEND_NAME "XAudio2"
-#else
-#define XA2_BACKEND_NAME "SDL2"
+ * (apu_xaudio2.c); on POSIX apu_out.c dispatches between SDL2
+ * (apu_sdl2.c) and, on Android by default, the AAudio output
+ * transplanted from hakuX (apu_aaudio.c). RECOMP_AUDIO_OUT=aaudio|sdl
+ * selects; same contract either way. */
+const char *xa2_backend_name(void);   /* "AAudio (HakuX)" / "SDL2" / "XAudio2" */
+const char *xa2_out_id(void);         /* "aaudio" / "sdl" / "xaudio2" */
+
+/* Effective backend facts for the [APU] health / [AUD] lines: AAudio
+ * callback counts and what the stream reports, or the SDL driver and
+ * the spec it actually opened. Zero/NULL where a backend has none. */
+typedef struct {
+    const char *id;
+    const char *driver;        /* SDL only */
+    uint64_t callbacks;        /* AAudio only */
+    uint64_t short_callbacks;  /* AAudio: callbacks the ring could not fill */
+    uint64_t reopens;          /* AAudio: streams reopened after a loss */
+    uint64_t dropped;          /* AAudio ring: frames dropped (overflow/clear) */
+    int rate;                  /* stream/device sample rate as opened */
+    int channels;              /* SDL only */
+    int burst;                 /* AAudio frames per burst */
+    int stream_buf;            /* AAudio buffer frames / SDL device samples */
+    unsigned format;           /* SDL only */
+    int stream_open;
+} Xa2OutStats;
+void xa2_out_stats(Xa2OutStats *st);
+
+#if !defined(_WIN32)
+/* The two POSIX backends behind the dispatcher (apu_out.c). */
+int sdlxa2_init(void);
+void sdlxa2_shutdown(void);
+int sdlxa2_is_active(void);
+int sdlxa2_submit_samples(const int16_t *samples, int num_samples);
+int sdlxa2_get_buffer_size(void);
+int sdlxa2_get_buffer_count(void);
+int sdlxa2_queued_samples(void);
+void sdlxa2_expect_drain(void);
+void sdlxa2_clear(void);
+unsigned sdlxa2_underruns(void);
+uint64_t sdlxa2_samples_played(void);
+void sdlxa2_stats(const char **driver, int *freq, int *channels,
+                  int *samples, unsigned *format);
+#if defined(__ANDROID__)
+int aa_xa2_init(void);
+void aa_xa2_shutdown(void);
+int aa_xa2_is_active(void);
+int aa_xa2_submit_samples(const int16_t *samples, int num_samples);
+int aa_xa2_get_buffer_size(void);
+int aa_xa2_get_buffer_count(void);
+int aa_xa2_queued_samples(void);
+void aa_xa2_expect_drain(void);
+void aa_xa2_clear(void);
+unsigned aa_xa2_underruns(void);
+uint64_t aa_xa2_samples_played(void);
+void aa_xa2_stats(uint64_t *callbacks, uint64_t *short_callbacks,
+                  uint64_t *reopens, uint64_t *dropped,
+                  int *rate, int *burst, int *stream_buf, int *stream_open);
+#endif
 #endif
 
 /* Initialize the device backend. Returns 1 on success, 0 on failure. */

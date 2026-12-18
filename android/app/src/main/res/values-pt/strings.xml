@@ -158,6 +158,14 @@
     <string name="VAL_BUF_NORMAL">Normal</string>
     <string name="VAL_BUF_LONG">Longo</string>
     <string name="VAL_BUF_LONGEST">Muito longo</string>
+    <string name="OPT_AUDIO_OUT">Saída de áudio</string>
+    <string name="OPT_AUDIO_OUT_DETAIL">AAudio (HakuX): a saída de baixa latência do emulador HakuX, com reabertura automática quando a rota do som muda (fones, Bluetooth). SDL: a saída anterior, mantida como alternativa se o AAudio estalar ou se comportar mal neste aparelho. (RECOMP_AUDIO_OUT)</string>
+    <string name="VAL_AUDIO_OUT_AAUDIO">AAudio (HakuX)</string>
+    <string name="VAL_AUDIO_OUT_SDL">SDL</string>
+    <string name="OPT_AUDIO_MIX">Mixagem de áudio</string>
+    <string name="OPT_AUDIO_MIX_DETAIL">HakuX (voz uma vez): cada voz é misturada uma única vez, no seu roteamento mais alto, como no HakuX — os picos não saturam mais. Bins somados: a mixagem anterior, que somava todos os roteamentos de uma voz e podia estalar em tiros e explosões; o reverb nativo só roda neste modo. (RECOMP_APU_MIXDOWN)</string>
+    <string name="VAL_AUDIO_MIX_HAKUX">HakuX (voz uma vez)</string>
+    <string name="VAL_AUDIO_MIX_ROUTED">Bins somados</string>
     <string name="OPT_RASTER">Threads de desenho</string>
     <string name="OPT_RASTER_DETAIL">Threads do renderizador por software que dividem triângulos grandes e sombreamento de vértices. Automático usa todos os núcleos em que o jogo roda menos um (os núcleos rápidos quando « Núcleos rápidos » está ligado). Mais pode ser mais rápido em um SoC grande; menos pode ajudar quando o próprio jogo está sem núcleos. (RECOMP_RASTER_THREADS)</string>
     <string name="OPT_BIG_CORES">Núcleos rápidos</string>

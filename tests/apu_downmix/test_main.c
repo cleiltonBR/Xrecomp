@@ -48,6 +48,13 @@ static double now_s(void)
 
 void *recomp_lookup(unsigned long address) { (void)address; abort(); }
 void *recomp_lookup_manual(unsigned long address) { (void)address; abort(); }
+/* Host builds link the runtime without the vendored hakuX renderer core
+ * (Android-only), but nv2a_hakux_host.c references its barrier notes.
+ * Nothing here renders; no-op stubs keep the host test linking. */
+void hle_mem_host_wrote(unsigned pa, unsigned len) { (void)pa; (void)len; }
+void hle_barrier_freed(unsigned pa, unsigned len) { (void)pa; (void)len; }
+void hle_barrier_unguard_range(unsigned pa, unsigned len) { (void)pa; (void)len; }
+
 
 static int failures;
 
@@ -223,10 +230,11 @@ int main(void)
         apu_mix_bin_gain(APU_MIXDOWN_ROUTED, APU_MIXBIN_I3DL2, 1, &gl, &gr); ok_pairs &= gl == 0.0f && gr == 0.0f;
         check(ok_power, "no bin louder than before: gl^2 + gr^2 <= 1 for all 32");
         check(ok_pairs, "fronts unity, XTLK back -3 dB, I3DL2 send wet-only with reverb");
-        check(apu_mix_mode() == APU_MIXDOWN_ROUTED, "routed is the default");
+        check(apu_mix_mode() == APU_MIXDOWN_HAKUX, "hakux is the default (v34)");
     }
 
-    puts("WAV dump, routed (default)");
+    puts("WAV dump, routed (RECOMP_APU_MIXDOWN=routed)");
+    set_env("RECOMP_APU_MIXDOWN", "routed");
     pcm = render(4 * SEG_FRAMES + 8, fill_segments, &count);
     /* The tap takes whole EP periods: 8 frames, 256 samples. */
     check(count == (4 * SEG_FRAMES + 8) / 8 * 8 * NUM_SAMPLES_PER_FRAME,
@@ -277,6 +285,9 @@ int main(void)
         check(peak > 0.001f && peak < 1.0f, line);
     }
 
+    /* The native reverb is fed from the send bin and runs only in the
+     * routed mix (v34: hakux is the default and does not sum bins). */
+    set_env("RECOMP_APU_MIXDOWN", "routed");
     puts("Reverb: WAV A/B through the runtime (RECOMP_APU_REVERB=generic)");
     {
         long tail_on = 0, early_on = 0;

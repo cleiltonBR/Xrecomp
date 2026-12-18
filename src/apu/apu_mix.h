@@ -32,17 +32,33 @@
 extern "C" {
 #endif
 
-/* How the bins become stereo (RECOMP_APU_MIXDOWN). */
+/* How the mix becomes stereo (RECOMP_APU_MIXDOWN). */
 enum {
     APU_MIXDOWN_TWO = 0,    /* bins 0/1 only (RECOMP_APU_MIXDOWN_ALL=0) */
     APU_MIXDOWN_SUM = 1,    /* every bin, even left / odd right, unity (before XBA-122) */
-    APU_MIXDOWN_ROUTED = 2, /* by role, standard downmix coefficients (default) */
+    APU_MIXDOWN_ROUTED = 2, /* by role, standard downmix coefficients (XBA-122) */
+    APU_MIXDOWN_HAKUX = 3,  /* each voice once, at its largest bin gain (default, v34) */
 };
 
-/* The mode from RECOMP_APU_MIXDOWN (two|sum|routed), else
- * RECOMP_APU_MIXDOWN_ALL=0 -> two, else routed. Re-read after
+/* The mode from RECOMP_APU_MIXDOWN (hakux|routed|sum|two), else
+ * RECOMP_APU_MIXDOWN_ALL=0 -> two, else hakux. Re-read after
  * apu_mix_reset_config(). */
 int apu_mix_mode(void);
+
+/* "hakux" / "routed" / "sum" / "two", for the [AUD] line. */
+const char *apu_mix_mode_name(int mode);
+
+/* The hakuX voice mix (its VP monitor mix, the default output there with
+ * use_dsp=false): a voice is mixed into stereo once, at the largest of
+ * its eight bin gains, instead of once per bin it is routed to -- the
+ * routed downmix summed the same source from front+centre+back+send and
+ * saturated on peaks (v33 log: clip=487 with no underrun). bin_gains are
+ * the per-bin gains (attenuate(vol)/headroom, before the amplitude
+ * envelope); gains landing in mp_bin (the multipass bin a sub-voice
+ * feeds, -1 for none) are excluded, because that sub-mix is mixed again
+ * by the destination voice. A voice routed only to a send bin is still
+ * audible: its largest gain is that send's. */
+float apu_mix_max_gain(const float bin_gains[8], const int bins[8], int mp_bin);
 
 /* Left/right gain of bin b in a mode. reverb_on: the I3DL2 send (bin 10) is
  * then the reverb's input and has no dry path. */

@@ -287,3 +287,39 @@ nova, conferir item a item:
       linear nos dois apresentadores, formato/cores/cantos/texto todo
       amarelo aprovados intactos; strings PT-BR/EN/FR v33, NOTICE
       v33; itens v23-v32 preservados
+- [ ] v34 (áudio HakuX + save state DISPATCH, GPL-3.0-or-later): saída
+      AAudio transplantada do HakuX (apu_aaudio.c/apu_ring.h, out.c
+      a6183db: 48 kHz I16 estéreo LOW_LATENCY, callback+ring SPSC,
+      callback nunca espera — curto é silêncio contado em short_cb —,
+      reopen com dreno em tempo real em troca de rota/falha de abertura
+      sem fallback SDL silencioso, pausa lifecycle requestPause/start,
+      marcas 512x3 low=768/high=1536, RECOMP_AUDIO_BUF_SAMPLES vira
+      frames/callback; RECOMP_AUDIO_OUT=sdl reproduz a saída v33,
+      opção PT-BR "Saída de áudio" global e por jogo herdando a
+      principal, padrão AAudio (HakuX); contrato xa2_* inteiro nos dois
+      backends: submit nunca recusado, queued/underrun/expect_drain,
+      clear descarta a timeline, played=submetidas-enfileiradas;
+      Windows/XAudio2 e POSIX/SDL intactos, host_audio.c do XMV
+      intocado); mixagem HakuX padrão (cada voz uma vez no maior ganho
+      de bin, sub-vozes multipass fora do mix direto e destino mistura
+      o submix, voz só-no-send audível, estéreo/HRTF como estavam;
+      RECOMP_APU_MIXDOWN=routed|sum|two voltam aos modos anteriores,
+      reverb I3DL2 nativo só no roteado; opção PT-BR "Mixagem de
+      áudio" global e por jogo, padrão HakuX (voz uma vez)); Áudio 3D/
+      HRTF mantido e logado efetivo ([AUD] out=/mix=/hrtf=/buf= no
+      lançamento e no heartbeat, health2 com vozes/voices3d/
+      hrtf_voices); anti-estalo e contadores nos dois backends
+      (clip_mix/clip_sw por site, peak_pre, rms, jump_max/jumps/
+      jumps_bnd, bin_peak, cb/short_cb/reopens ou driver/rate/buffer
+      efetivos do SDL, util da thread de frame; fade-in pós-silêncio
+      v17 mantido); fim do flood de vozes (RECOMP_APU_TRACE não é mais
+      forçado na build logs, voice-pos/VSTAT atrás de
+      RECOMP_APU_VOICE_TRACE, [AUD]/health/[STATE] sempre); save state:
+      retry também na recusa DISPATCH_LEVEL (busy_retry até 1,5 s com
+      lift mantido, auto-resume consome tentativa em recusa transitória
+      com espera 250 ms, attempts= no [STATE]) sem enfraquecer nenhuma
+      validação de restore; placa militar lisa mantida (item 5
+      resolvido no aparelho 2026-12-18); testes host tests/apu_ring
+      (wrap/curto/clear/queued/played/marcas) e apu_mixdown estendido
+      (routed/two/hakux, send-only e multipass), apu_health verde;
+      strings PT-BR/EN/FR v34, NOTICE v34; itens v23-v33 preservados

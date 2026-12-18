@@ -34,6 +34,13 @@
 /* The runtime links against the title's dispatch; nothing here calls it. */
 void *recomp_lookup(unsigned long address) { (void)address; abort(); }
 void *recomp_lookup_manual(unsigned long address) { (void)address; abort(); }
+/* Host builds link the runtime without the vendored hakuX renderer core
+ * (Android-only), but nv2a_hakux_host.c references its barrier notes.
+ * Nothing here renders; no-op stubs keep the host test linking. */
+void hle_mem_host_wrote(unsigned pa, unsigned len) { (void)pa; (void)len; }
+void hle_barrier_freed(unsigned pa, unsigned len) { (void)pa; (void)len; }
+void hle_barrier_unguard_range(unsigned pa, unsigned len) { (void)pa; (void)len; }
+
 
 extern uint8_t *g_apu_ram_ptr;
 

@@ -22,6 +22,7 @@
 #include "apu_state.h"
 #include "apu.h"
 #include "fpconv.h"
+#include "apu_mix.h"   /* RECOMP_APU_MIXDOWN=hakux voice mix (v34) */
 #include <time.h> /* diag v8: loop-notify coalescing clock */
 
 /* #define DEBUG_MCPX */
@@ -1893,7 +1894,7 @@ static float voice_step_envelope(MCPXAPUState *d, uint16_t v, uint32_t reg_0,
 }
 
 /* ============================================================
- * Per-voice source statistics (RECOMP_APU_TRACE)
+ * Per-voice source statistics (RECOMP_APU_VOICE_TRACE, v34)
  *
  * What each voice fed the mixer over the last second: its format word, where
  * its data was read from and how that address resolved, the amplitude
@@ -1928,7 +1929,12 @@ static unsigned s_vstat_frames, s_vstat_secs;
 static void vp_stat_init(void)
 {
     const char *e;
-    s_vstat_on = apu_env_on("RECOMP_APU_TRACE");
+    /* v34: the per-voice lines (VSTAT, voice pos) have their own switch.
+     * RECOMP_APU_TRACE used to turn them on and the logs build forced it:
+     * ~40 voices every 60 VP frames flooded the shared log (89k lines in
+     * the v33 session) and pushed the init lines out. [APU] health/[AUD]
+     * are always on and carry the aggregates. */
+    s_vstat_on = apu_env_on("RECOMP_APU_VOICE_TRACE");
     e = getenv("RECOMP_APU_VOICE_DUMP");
     if (e && *e) {
         const char *path = getenv("RECOMP_APU_VOICE_DUMP_FILE");
@@ -2601,6 +2607,54 @@ done:
     return out;
 }
 
+/* Voice counts for the [APU] health line (v34), always on: active voices
+ * processed, of those the 3D ones (handle < 64) and the ones the HRTF
+ * filter actually ran on, summed over VP frames; the health window takes
+ * the averages. Frame thread only. */
+static unsigned long long s_voice_frames, s_voices_sum, s_voices3d_sum,
+                          s_hrtf_sum;
+static int s_hrtf_effective = -1;  /* config on and env not off; -1: no voice yet */
+
+int mcpx_apu_hrtf_effective(void)
+{
+    if (s_hrtf_effective < 0) {
+        const char *e = getenv("RECOMP_APU_HRTF");
+        return g_config.audio.hrtf && !(e && e[0] == '0');
+    }
+    return s_hrtf_effective;
+}
+
+void mcpx_apu_vp_voice_take(double *voices_avg, double *voices3d_avg,
+                            double *hrtf_avg, int *hrtf_on)
+{
+    double n = s_voice_frames ? (double)s_voice_frames : 1.0;
+    if (voices_avg)   *voices_avg = s_voices_sum / n;
+    if (voices3d_avg) *voices3d_avg = s_voices3d_sum / n;
+    if (hrtf_avg)     *hrtf_avg = s_hrtf_sum / n;
+    if (hrtf_on)      *hrtf_on = mcpx_apu_hrtf_effective();
+    s_voice_frames = s_voices_sum = s_voices3d_sum = s_hrtf_sum = 0;
+}
+
+/* The multipass bin the destination voice ahead of v on the MP list will
+ * read, or -1 (hakuX's peek_ahead_multipass_bin, vp.c at a6183db): a
+ * sub-voice feeding that bin must not also mix into stereo at that bin's
+ * gain, or the sub-mix is heard twice. */
+static int peek_ahead_multipass_bin(MCPXAPUState *d, uint16_t v)
+{
+    uint32_t h = voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                                NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
+    for (int i = 0; h != 0xFFFF && h < MCPX_HW_MAX_VOICES &&
+                    i < MCPX_HW_MAX_VOICES; i++) {
+        if (voice_get_mask(d, (uint16_t)h, NV_PAVS_VOICE_CFG_FMT,
+                           NV_PAVS_VOICE_CFG_FMT_MULTIPASS))
+            return (int)voice_get_mask(d, (uint16_t)h, NV_PAVS_VOICE_CFG_FMT,
+                                       NV_PAVS_VOICE_CFG_FMT_MULTIPASS_BIN);
+        h = voice_get_mask(d, (uint16_t)h, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                           NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
+    }
+    return -1;
+}
+
 /* ============================================================
  * Voice processing (main per-voice function)
  * ============================================================ */
@@ -2721,6 +2775,9 @@ static void voice_process(MCPXAPUState *d,
     int active = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                 NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
     if (!active) return;
+    s_voices_sum++;
+    if (v < MCPX_HW_MAX_3D_VOICES)
+        s_voices3d_sum++;
 
     /* Get volume bins */
     int bin[8];
@@ -2802,6 +2859,7 @@ static void voice_process(MCPXAPUState *d,
         const char *e = getenv("RECOMP_APU_HRTF");
         hrtf_on = !(e && e[0] == '0');
     }
+    s_hrtf_effective = g_config.audio.hrtf && hrtf_on;
     if (v < MCPX_HW_MAX_3D_VOICES && g_config.audio.hrtf && hrtf_on) {
         uint16_t hrtf_handle =
             (uint16_t)voice_get_mask(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET,
@@ -2809,6 +2867,7 @@ static void voice_process(MCPXAPUState *d,
         if (hrtf_handle != HRTF_NULL_HANDLE) {
             hrtf_filter_process(&d->vp.filters[v].hrtf, samples, samples);
             output_channels = 2;
+            s_hrtf_sum++;
         }
     }
 
@@ -2838,22 +2897,34 @@ static void voice_process(MCPXAPUState *d,
     }
     d->vp.filters[v].gain_valid = true;
 
-    /* VP monitor mix */
-    if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
-        float g = 0.0f;
+    /* The voice-once stereo mix: hakuX's VP monitor mix, which is its
+     * default output (use_dsp=false) and, since v34, this runtime's too
+     * (RECOMP_APU_MIXDOWN=hakux; apu_dsp.c takes sample_buf as the frame's
+     * output then). Each voice is mixed once at its largest bin gain
+     * instead of once per bin routed to; a multipass sub-voice's gain
+     * into the destination's bin is excluded (the destination mixes the
+     * sub-mix), every other gain still counts, so a voice routed only to
+     * a send stays audible. The bins above are still mixed in every mode:
+     * the multipass destination reads its bin, and the DSP watch / bin
+     * peaks keep seeing what the title routed. Also the MON_VP debug
+     * monitor point, as before. */
+    if (apu_mix_mode() == APU_MIXDOWN_HAKUX ||
+        d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
+        float bin_gains[8];
+        int mp_bin = voice_list == 2 ? peek_ahead_multipass_bin(d, v) : -1;
+        float g;
         for (int b = 0; b < 8; b++) {
             float hr = (float)(1 << d->vp.submix_headroom[bin[b]]);
-            float bg = attenuate(vol[b]) / hr;
-            if (bg > g) g = bg;
+            bin_gains[b] = attenuate(vol[b]) / hr;
         }
-        g *= ea_value;
-        for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-            sample_buf[i][0] += g * samples[i][0];
-            sample_buf[i][1] += g * samples[i][1];
+        g = apu_mix_max_gain(bin_gains, bin, mp_bin) * ea_value;
+        if (g != 0.0f) {
+            for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
+                sample_buf[i][0] += g * samples[i][0];
+                sample_buf[i][1] += g * samples[i][1];
+            }
         }
     }
-
-    (void)voice_list;
 }
 
 /* ============================================================
@@ -2862,7 +2933,7 @@ static void voice_process(MCPXAPUState *d,
  * Simplified single-threaded version (no worker threads initially)
  * ============================================================ */
 
-/* RECOMP_APU_TRACE: every 60 VP frames, each active voice's play offset and
+/* RECOMP_APU_VOICE_TRACE: every 60 VP frames, each active voice's play offset and
  * end offset, in samples (CBO and EBO as the VP holds them). A title that
  * times video or game events off a voice's play position follows this
  * clock; set against the flip count it shows whether audio runs fast or
@@ -2942,6 +3013,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
     }
 
     s_dry_frame++;
+    s_voice_frames++;
     vp_trace_positions(d);
     vp_stat_report();
     if (s_ring_on > 0 && ++s_ring_frames % 1500 == 0)

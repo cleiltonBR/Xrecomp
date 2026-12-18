@@ -173,6 +173,14 @@
     <string name="VAL_BUF_NORMAL">Normal</string>
     <string name="VAL_BUF_LONG">Long</string>
     <string name="VAL_BUF_LONGEST">Très long</string>
+    <string name="OPT_AUDIO_OUT">Sortie audio</string>
+    <string name="OPT_AUDIO_OUT_DETAIL">AAudio (HakuX) : la sortie à faible latence de l\'émulateur HakuX, rouverte automatiquement quand la route du son change (casque, Bluetooth). SDL : l\'ancienne sortie, gardée en secours si AAudio craque ou se comporte mal sur cet appareil. (RECOMP_AUDIO_OUT)</string>
+    <string name="VAL_AUDIO_OUT_AAUDIO">AAudio (HakuX)</string>
+    <string name="VAL_AUDIO_OUT_SDL">SDL</string>
+    <string name="OPT_AUDIO_MIX">Mixage audio</string>
+    <string name="OPT_AUDIO_MIX_DETAIL">HakuX (voix une fois) : chaque voix est mixée une seule fois, à son routage le plus fort, comme dans HakuX — les pics ne saturent plus. Bins additionnés : l\'ancien mixage, qui additionnait tous les routages d\'une voix et pouvait craquer sur les tirs et explosions ; la réverbération native ne tourne que dans ce mode. (RECOMP_APU_MIXDOWN)</string>
+    <string name="VAL_AUDIO_MIX_HAKUX">HakuX (voix une fois)</string>
+    <string name="VAL_AUDIO_MIX_ROUTED">Bins additionnés</string>
     <string name="OPT_RASTER">Threads de dessin</string>
     <string name="OPT_RASTER_DETAIL">Threads du moteur de rendu logiciel qui se partagent les grands triangles et le calcul des sommets. Auto utilise tous les cœurs où tourne le jeu sauf un (les cœurs rapides quand « Cœurs rapides » est activé). Plus peut être plus rapide sur une grosse puce ; moins peut aider quand le jeu lui-même manque de cœurs. (RECOMP_RASTER_THREADS)</string>
     <string name="OPT_BIG_CORES">Cœurs rapides</string>
